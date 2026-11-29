@@ -134,6 +134,28 @@ export const replayIdParamsSchema = z.object({
   id: z.string().trim().min(1).max(64),
 });
 
+export const aiMentorSchema = z.object({
+  mode: z.enum(['attack', 'defend', 'patch', 'triage', 'sandbox']),
+  scenarioId: z.string().trim().min(1, 'scenarioId is required').max(120),
+  scenarioTitle: z.string().trim().min(1).max(255).optional(),
+  mitreId: z.string().trim().max(64).optional().nullable(),
+  cweId: z.string().trim().max(64).optional().nullable(),
+  hintLevel: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
+  userInput: z.unknown().optional(),
+  userCode: z.string().max(30000).optional().nullable(),
+  simulationResult: z.unknown().optional().nullable(),
+  conversationHistory: z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant']),
+        content: z.string().trim().min(1).max(4000),
+      })
+    )
+    .max(20)
+    .optional()
+    .default([]),
+});
+
 export function validate(schemas = {}, onValidationError = null) {
   return (req, res, next) => {
     const issues = [];

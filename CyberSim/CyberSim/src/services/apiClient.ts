@@ -83,6 +83,29 @@ export interface AdminTelemetryResponse {
   auditLogs?: AuditLogEntry[];
 }
 
+export interface MentorRequest {
+  mode: 'attack' | 'defend' | 'patch' | 'triage' | 'sandbox';
+  scenarioId: string;
+  scenarioTitle?: string;
+  mitreId?: string | null;
+  cweId?: string | null;
+  hintLevel: 1 | 2 | 3;
+  userInput?: unknown;
+  userCode?: string | null;
+  simulationResult?: unknown;
+  conversationHistory?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+export interface MentorResponse {
+  reply: string;
+  hintLevel: 1 | 2 | 3;
+  rootCauseTag: string;
+  mitreMapping: string;
+  recommendedNextStep: string;
+  engineMode: 'gemini-live' | 'heuristic-offline';
+  traceId?: string | null;
+}
+
 const TOKEN_STORAGE_KEY = 'cybersim_auth_token';
 const USER_STORAGE_KEY = 'cybersim_auth_user';
 const ASSIGNMENTS_STORAGE_KEY = 'cybersim_local_assignments';
@@ -701,6 +724,73 @@ export class CyberSimApiClient {
         success: false,
         message: `Backend unreachable (${(err as Error).message}).`,
       };
+    }
+  }
+
+  private buildLocalHeuristicMentor(req: MentorRequest): MentorResponse {
+    const contextText = `${req.scenarioId} ${req.scenarioTitle || ''} ${JSON.stringify(req.userInput || '')} ${req.userCode || ''}`.toLowerCase();
+    const tierName =
+      req.hintLevel === 1
+        ? 'Conceptual Nudge'
+        : req.hintLevel === 2
+        ? 'Technical Vector Clue'
+        : 'Guided Remediation Blueprint';
+
+    let rootCauseTag = req.cweId || 'SECOPS::GUIDED_ANALYSIS';
+    let nextStep = 'Inspect the simulation events and compare behavior with defensive controls toggled.';
+    if (contextText.includes('sqli') || contextText.includes('union') || contextText.includes('or 1=1')) {
+      rootCauseTag = req.cweId || 'CWE-89::SQL_INJECTION';
+      nextStep =
+        req.hintLevel === 1
+          ? 'Separate SQL query structure from untrusted string data.'
+          : req.hintLevel === 2
+          ? 'Check how single quotes, boolean operators (OR), and comments (--) alter the WHERE clause or use ? placeholders.'
+          : '1. Replace string interpolation with prepared statements. 2. Re-run the payload to verify bypass fails.';
+    } else if (contextText.includes('xss') || contextText.includes('<script') || contextText.includes('onerror=')) {
+      rootCauseTag = req.cweId || 'CWE-79::CROSS_SITE_SCRIPTING';
+      nextStep =
+        req.hintLevel === 1
+          ? 'Ensure untrusted strings are rendered as text, not executable HTML.'
+          : req.hintLevel === 2
+          ? 'Audit innerHTML / dangerouslySetInnerHTML sinks and HTML event attributes.'
+          : '1. Use textContent or DOMPurify. 2. Enforce a strict CSP header.';
+    }
+
+    return {
+      reply: `[${tierName}] Analyzing ${req.scenarioTitle || req.scenarioId} in ${req.mode.toUpperCase()} mode.\n\nNext Step: ${nextStep}`,
+      hintLevel: req.hintLevel,
+      rootCauseTag,
+      mitreMapping: req.mitreId || 'T1190 (Exploit Public-Facing Application)',
+      recommendedNextStep: nextStep,
+      engineMode: 'heuristic-offline',
+    };
+  }
+
+  /**
+   * Queries POST /api/ai/mentor with automatic offline heuristic fallback.
+   */
+  async askMentor(payload: MentorRequest): Promise<MentorResponse> {
+    const token = this.getToken();
+    if (!token) {
+      return this.buildLocalHeuristicMentor(payload);
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}/ai/mentor`, {
+        method: 'POST',
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        return this.buildLocalHeuristicMentor(payload);
+      }
+      const data = await res.json();
+      return {
+        ...data,
+        traceId: this.extractTraceId(res, data),
+      } as MentorResponse;
+    } catch {
+      return this.buildLocalHeuristicMentor(payload);
     }
   }
 }

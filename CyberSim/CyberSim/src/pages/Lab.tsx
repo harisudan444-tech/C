@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
-import { Shield, ArrowLeft, BookOpen, Crosshair, ShieldCheck, GitCompare, Smartphone, HelpCircle } from 'lucide-react';
+import { Shield, ArrowLeft, BookOpen, Crosshair, ShieldCheck, GitCompare, Smartphone, HelpCircle, Bot } from 'lucide-react';
 import { scenarioCatalog } from '@/scenarios/catalog';
 import { useLabStore } from '@/store/useLabStore';
 import { useUIStore, LabMode, MobilePane } from '@/store/useUIStore';
@@ -13,12 +13,14 @@ import { PayloadConsole } from '@/components/PayloadConsole';
 import { DefensePanel } from '@/components/DefensePanel';
 import { StepControls } from '@/components/StepControls';
 import { PacketInspector } from '@/visualizers/PacketInspector';
+import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 
 export const Lab: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const [searchParams] = useSearchParams();
-  const { currentScenario, setCurrentScenario } = useLabStore();
+  const { currentScenario, setCurrentScenario, simulationResult, defenses } = useLabStore();
   const { activeLabMode, setActiveLabMode, mobileActivePane, setMobileActivePane } = useUIStore();
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   useEffect(() => {
     // Find matching scenario from catalog or fallback to first
@@ -92,6 +94,20 @@ export const Lab: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-cyber-canvas relative z-10">
       <PacketInspector />
+      <AICopilotDrawer
+        isOpen={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        context={{
+          mode: activeLabMode === 'defend' ? 'defend' : 'attack',
+          scenarioId: currentScenario.id,
+          scenarioTitle: currentScenario.title,
+          mitreId: currentScenario.tags.mitre,
+          cweId: currentScenario.tags.cwe,
+          userInput: defenses,
+          userCode: currentScenario.codeCompare?.vulnerable,
+          simulationResult,
+        }}
+      />
 
       {/* Lab Header Top Bar (Section 8.2) */}
       <header className="h-12 border-b border-cyber-border bg-cyber-panel px-4 flex items-center justify-between gap-4 shrink-0">
@@ -131,8 +147,18 @@ export const Lab: React.FC = () => {
           </div>
         </div>
 
-        {/* Right side controls: Mode Switcher & Results Link */}
+        {/* Right side controls: AI Co-Pilot, Mode Switcher & Results Link */}
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(true)}
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold text-info bg-info/10 hover:bg-info/20 border border-info/35 transition-all shadow-sm"
+            title="Ask AI SOC Co-Pilot"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Ask AI Co-Pilot</span>
+          </button>
+
           <Link
             to="/results"
             className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold text-slate-300 hover:text-white bg-cyber-card hover:bg-cyber-panel border border-cyber-border transition-all shadow-sm light-btn-secondary"

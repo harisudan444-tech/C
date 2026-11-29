@@ -11,7 +11,9 @@ import 'dotenv/config';
 
 import { loadEnvConfig } from './validators.js';
 import { createTelemetryTracker } from './telemetry/otel.js';
+import { runMentorEngine } from './ai/mentorEngine.js';
 import {
+  aiMentorSchema,
   assignmentCompleteSchema,
   assignmentIdParamsSchema,
   assignmentPostSchema,
@@ -755,6 +757,51 @@ export function createApp(options = {}) {
     }
     return res.json({ replay: formatReplay(row), traceId: req.traceId || null });
   });
+
+  // AI SOC Co-Pilot (Sprint 3) - 20 req/min per user
+  const aiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: options.aiRateLimitMax || 20,
+    keyGenerator: (req) => req.user?.id || req.ip,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+      logAuditEvent({
+        req,
+        userId: req.user?.id || null,
+        eventType: 'RATE_LIMIT_HIT',
+        statusCode: 429,
+        metadata: { scope: 'ai_mentor' },
+      });
+      res.status(429).json({
+        error: 'AI Co-Pilot rate limit exceeded (max 20 requests/minute).',
+        traceId: req.traceId || null,
+      });
+    },
+  });
+
+  app.post(
+    '/api/ai/mentor',
+    requireAuth,
+    aiLimiter,
+    validateWithAudit({ body: aiMentorSchema }),
+    async (req, res) => {
+      const result = await runMentorEngine(req.validatedBody);
+      logAuditEvent({
+        req,
+        userId: req.user.id,
+        eventType: 'AI_MENTOR_QUERY',
+        statusCode: 200,
+        metadata: {
+          mode: req.validatedBody.mode,
+          scenarioId: req.validatedBody.scenarioId,
+          hintLevel: req.validatedBody.hintLevel,
+          engineMode: result.engineMode,
+        },
+      });
+      return res.json({ ...result, traceId: req.traceId || null });
+    }
+  );
 
   // Admin & Instructor Telemetry / Audit Feed
   app.get('/api/admin/telemetry', requireRoles('instructor', 'admin'), (req, res) => {

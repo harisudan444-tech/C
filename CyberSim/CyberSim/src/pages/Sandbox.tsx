@@ -7,18 +7,35 @@ import {
   Sparkles,
   Info,
   Lock,
+  Bot,
 } from 'lucide-react';
 import { CorpPortalView } from '@/components/sandbox/CorpPortalView';
 import { SecurityTerminalView } from '@/components/sandbox/SecurityTerminalView';
 import { NetworkRangeView } from '@/components/sandbox/NetworkRangeView';
+import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 
 type SandboxMode = 'corpportal' | 'terminal' | 'range';
 
 export const Sandbox: React.FC = () => {
   const [activeMode, setActiveMode] = useState<SandboxMode>('corpportal');
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   return (
     <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 w-full space-y-6 select-text">
+      <AICopilotDrawer
+        isOpen={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        context={{
+          mode: 'sandbox',
+          scenarioId: `sandbox-${activeMode}`,
+          scenarioTitle:
+            activeMode === 'corpportal'
+              ? 'CorpPortal Web Pentest Sandbox'
+              : activeMode === 'terminal'
+              ? 'Dual Red/Blue CLI Terminal'
+              : 'Free-Build Network Cyber Range',
+        }}
+      />
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-cyber-border">
         <div>
@@ -34,9 +51,20 @@ export const Sandbox: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto font-mono text-[11px] text-defender bg-defender/10 px-3 py-1.5 rounded-full border border-defender/30">
-          <span className="w-1.5 h-1.5 rounded-full bg-defender animate-pulse" />
-          <span>Unconstrained Local Sandbox</span>
+        <div className="flex items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-info/15 border border-info/40 hover:bg-info/25 text-info text-xs font-semibold transition-all"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Ask AI Co-Pilot</span>
+          </button>
+
+          <div className="flex items-center gap-2 font-mono text-[11px] text-defender bg-defender/10 px-3 py-1.5 rounded-full border border-defender/30">
+            <span className="w-1.5 h-1.5 rounded-full bg-defender animate-pulse" />
+            <span>Unconstrained Local Sandbox</span>
+          </div>
         </div>
       </div>
 

@@ -18,7 +18,9 @@ import {
   ArrowRight,
   ShieldAlert,
   Lightbulb,
+  Bot,
 } from 'lucide-react';
+import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 import {
   patchChallenges,
   validateSqlPatch,
@@ -32,6 +34,7 @@ import { useProgressStore } from '@/store/useProgressStore';
 
 export const Defender: React.FC = () => {
   const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir'>('patch');
+  const [copilotOpen, setCopilotOpen] = useState(false);
 
   // Module 1: Patch State
   const [selectedPatchIndex, setSelectedPatchIndex] = useState(0);
@@ -145,6 +148,27 @@ export const Defender: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto px-4 md:px-8 py-6 w-full space-y-6">
+      <AICopilotDrawer
+        isOpen={copilotOpen}
+        onClose={() => setCopilotOpen(false)}
+        context={{
+          mode: activeModule === 'patch' ? 'patch' : activeModule === 'soc' ? 'triage' : 'defend',
+          scenarioId:
+            activeModule === 'patch'
+              ? activeChallenge.id
+              : activeModule === 'soc'
+              ? activeLogLab.id
+              : activeIR.id,
+          scenarioTitle:
+            activeModule === 'patch'
+              ? activeChallenge.title
+              : activeModule === 'soc'
+              ? activeLogLab.title
+              : activeIR.title,
+          userCode: activeModule === 'patch' ? code : undefined,
+          simulationResult: activeModule === 'patch' ? patchResult : { irContainmentPct },
+        }}
+      />
       {/* Top Banner & Module Switcher Tabs */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-cyber-border">
         <div>
@@ -160,8 +184,18 @@ export const Defender: React.FC = () => {
           </p>
         </div>
 
-        {/* 3 Module Switcher Tabs */}
-        <div className="flex items-center gap-1 bg-cyber-panel p-1 rounded-xl border border-cyber-border shrink-0 light-subpanel">
+        {/* 3 Module Switcher Tabs + AI Co-Pilot */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCopilotOpen(true)}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-info/15 border border-info/40 hover:bg-info/25 text-info text-xs font-semibold transition-all"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Ask AI Co-Pilot</span>
+          </button>
+
+          <div className="flex items-center gap-1 bg-cyber-panel p-1 rounded-xl border border-cyber-border shrink-0 light-subpanel">
           <button
             onClick={() => setActiveModule('patch')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
@@ -197,6 +231,7 @@ export const Defender: React.FC = () => {
             <Activity className="w-3.5 h-3.5" />
             <span>IR Containment ({completedIRScenarios.length}/{irScenarios.length})</span>
           </button>
+          </div>
         </div>
       </div>
 
