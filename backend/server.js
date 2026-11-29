@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
@@ -12,6 +13,7 @@ import 'dotenv/config';
 import { loadEnvConfig } from './validators.js';
 import { createTelemetryTracker } from './telemetry/otel.js';
 import { runMentorEngine } from './ai/mentorEngine.js';
+import { attachArenaWebSocket } from './arena/arenaManager.js';
 import {
   aiMentorSchema,
   assignmentCompleteSchema,
@@ -827,7 +829,18 @@ export function createApp(options = {}) {
     res.status(status).json({ error: message, traceId: req.traceId || null });
   });
 
-  return { app, db };
+  return { app, db, config, logAuditEvent };
+}
+
+export function createServerWithArena(options = {}) {
+  const { app, db, config, logAuditEvent } = createApp(options);
+  const httpServer = http.createServer(app);
+  const { wss, manager } = attachArenaWebSocket(httpServer, {
+    db,
+    jwtSecret: config.jwtSecret,
+    logAuditEvent,
+  });
+  return { app, db, httpServer, wss, manager };
 }
 
 const isMain =
@@ -835,8 +848,8 @@ const isMain =
 
 if (isMain) {
   const config = loadEnvConfig();
-  const { app } = createApp();
-  app.listen(config.port, () => {
-    console.log(`CyberSim Node.js backend listening on http://localhost:${config.port}`);
+  const { httpServer } = createServerWithArena();
+  httpServer.listen(config.port, () => {
+    console.log(`CyberSim Node.js REST + WS Arena listening on http://localhost:${config.port}`);
   });
 }

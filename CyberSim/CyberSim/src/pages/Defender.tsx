@@ -19,8 +19,10 @@ import {
   ShieldAlert,
   Lightbulb,
   Bot,
+  Swords,
 } from 'lucide-react';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
+import { LiveArena } from '@/components/LiveArena';
 import {
   patchChallenges,
   validateSqlPatch,
@@ -33,7 +35,7 @@ import { irScenarios, IRScenario } from '@/data/irScenarioData';
 import { useProgressStore } from '@/store/useProgressStore';
 
 export const Defender: React.FC = () => {
-  const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir'>('patch');
+  const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir' | 'arena'>('patch');
   const [copilotOpen, setCopilotOpen] = useState(false);
 
   // Module 1: Patch State
@@ -231,9 +233,24 @@ export const Defender: React.FC = () => {
             <Activity className="w-3.5 h-3.5" />
             <span>IR Containment ({completedIRScenarios.length}/{irScenarios.length})</span>
           </button>
+
+          <button
+            onClick={() => setActiveModule('arena')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              activeModule === 'arena'
+                ? 'bg-attacker text-white font-bold shadow-sm'
+                : 'text-slate-400 hover:text-white light-pill'
+            }`}
+          >
+            <Swords className="w-3.5 h-3.5" />
+            <span>Live Multiplayer Arena</span>
+          </button>
           </div>
         </div>
       </div>
+
+      {/* MODULE 4: LIVE MULTIPLAYER ARENA */}
+      {activeModule === 'arena' && <LiveArena />}
 
       {/* MODULE 1: PATCH-THE-CODE CHALLENGES */}
       {activeModule === 'patch' && (
