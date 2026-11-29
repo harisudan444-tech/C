@@ -9,16 +9,20 @@ import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import 'dotenv/config';
 
+import { loadEnvConfig } from './validators.js';
+import { createTelemetryTracker } from './telemetry/otel.js';
 import {
   assignmentCompleteSchema,
+  assignmentIdParamsSchema,
   assignmentPostSchema,
-  loadEnvConfig,
   loginSchema,
   progressPutSchema,
+  progressSyncSchema,
   registerSchema,
+  replayIdParamsSchema,
   replayPostSchema,
-  validateBody,
-} from './validators.js';
+  validate,
+} from './middleware/validate.js';
 
 const PROGRESS_FIELDS = [
   ['completedAttacks', 'completed_attacks'],
@@ -99,6 +103,18 @@ function initDatabase(dbPath) {
       package_json TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      trace_id TEXT,
+      user_id TEXT,
+      event_type TEXT NOT NULL,
+      route TEXT NOT NULL,
+      status_code INTEGER NOT NULL,
+      ip_address TEXT,
+      metadata_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
   `);
   return db;
 }
@@ -168,6 +184,20 @@ function formatReplay(row) {
   };
 }
 
+function formatAuditLog(row) {
+  return {
+    id: row.id,
+    traceId: row.trace_id ?? null,
+    userId: row.user_id ?? null,
+    eventType: row.event_type,
+    route: row.route,
+    statusCode: row.status_code,
+    ipAddress: row.ip_address ?? null,
+    metadata: JSON.parse(row.metadata_json || '{}'),
+    createdAt: row.created_at,
+  };
+}
+
 export function createApp(options = {}) {
   const config = loadEnvConfig({
     ...(options.nodeEnv ? { NODE_ENV: options.nodeEnv } : {}),
@@ -179,22 +209,67 @@ export function createApp(options = {}) {
 
   const db = initDatabase(config.dbPath);
   const app = express();
+  const { tracingMiddleware, getMetrics } = createTelemetryTracker();
 
+  app.use(tracingMiddleware);
   app.use(helmet());
   app.use(
     cors({
       origin: config.corsOrigins,
       credentials: true,
+      exposedHeaders: ['X-Trace-Id'],
     })
   );
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '512kb' }));
+
+  function logAuditEvent({ req, userId = null, eventType, statusCode, metadata = {} }) {
+    try {
+      db.prepare(
+        `INSERT INTO audit_logs (id, trace_id, user_id, event_type, route, status_code, ip_address, metadata_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        crypto.randomUUID(),
+        req?.traceId || null,
+        userId ?? req?.user?.id ?? null,
+        eventType,
+        `${req?.method || 'UNKNOWN'} ${req?.originalUrl || req?.path || ''}`,
+        statusCode,
+        req?.ip || req?.socket?.remoteAddress || null,
+        JSON.stringify(metadata),
+        new Date().toISOString()
+      );
+    } catch {
+      // Never crash request flow on audit write failure
+    }
+  }
+
+  const validateWithAudit = (schemas) =>
+    validate(schemas, (req, issues) => {
+      logAuditEvent({
+        req,
+        eventType: 'VALIDATION_REJECTED',
+        statusCode: 400,
+        metadata: { issues },
+      });
+    });
 
   const authLimiter = rateLimit({
     windowMs: config.authRateLimitWindowMs,
     max: config.authRateLimitMax,
     standardHeaders: true,
     legacyHeaders: false,
-    message: { error: 'Too many authentication attempts, please try again later.' },
+    handler: (req, res) => {
+      logAuditEvent({
+        req,
+        eventType: 'RATE_LIMIT_HIT',
+        statusCode: 429,
+        metadata: { limit: config.authRateLimitMax },
+      });
+      res.status(429).json({
+        error: 'Too many authentication attempts, please try again later.',
+        traceId: req.traceId || null,
+      });
+    },
   });
   app.use('/api/auth', authLimiter);
 
@@ -233,21 +308,42 @@ export function createApp(options = {}) {
   function requireAuth(req, res, next) {
     const token = extractBearerToken(req);
     if (!token) {
-      return res.status(401).json({ error: 'Missing or invalid Authorization header' });
+      logAuditEvent({
+        req,
+        eventType: 'AUTH_UNAUTHORIZED',
+        statusCode: 401,
+        metadata: { reason: 'missing_token' },
+      });
+      return res
+        .status(401)
+        .json({ error: 'Missing or invalid Authorization header', traceId: req.traceId || null });
     }
     try {
       const payload = jwt.verify(token, config.jwtSecret);
       const user = db.prepare('SELECT * FROM users WHERE id = ?').get(payload.sub);
       if (!user) {
-        return res.status(401).json({ error: 'User not found' });
+        logAuditEvent({
+          req,
+          eventType: 'AUTH_UNAUTHORIZED',
+          statusCode: 401,
+          metadata: { reason: 'user_not_found' },
+        });
+        return res.status(401).json({ error: 'User not found', traceId: req.traceId || null });
       }
       req.user = user;
       return next();
     } catch (err) {
-      if (err.name === 'TokenExpiredError') {
-        return res.status(401).json({ error: 'Token has expired' });
-      }
-      return res.status(401).json({ error: 'Invalid authentication token' });
+      const reason = err.name === 'TokenExpiredError' ? 'token_expired' : 'invalid_token';
+      logAuditEvent({
+        req,
+        eventType: 'AUTH_UNAUTHORIZED',
+        statusCode: 401,
+        metadata: { reason },
+      });
+      return res.status(401).json({
+        error: reason === 'token_expired' ? 'Token has expired' : 'Invalid authentication token',
+        traceId: req.traceId || null,
+      });
     }
   }
 
@@ -255,10 +351,18 @@ export function createApp(options = {}) {
     return (req, res, next) => {
       requireAuth(req, res, () => {
         if (!allowedRoles.includes(req.user.role)) {
+          logAuditEvent({
+            req,
+            userId: req.user.id,
+            eventType: 'RBAC_FORBIDDEN',
+            statusCode: 403,
+            metadata: { requiredRoles: allowedRoles, currentRole: req.user.role },
+          });
           return res.status(403).json({
             error: 'Forbidden: insufficient role permissions',
             requiredRoles: allowedRoles,
             currentRole: req.user.role,
+            traceId: req.traceId || null,
           });
         }
         return next();
@@ -267,17 +371,19 @@ export function createApp(options = {}) {
   }
 
   // Health
-  app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', service: 'cybersim-backend' });
+  app.get('/api/health', (req, res) => {
+    res.json({ status: 'ok', service: 'cybersim-backend', traceId: req.traceId || null });
   });
 
   // Auth
-  app.post('/api/auth/register', validateBody(registerSchema), (req, res) => {
+  app.post('/api/auth/register', validateWithAudit({ body: registerSchema }), (req, res) => {
     const { email, username, password, role, cohort } = req.validatedBody;
 
     const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(email);
     if (existing) {
-      return res.status(409).json({ error: 'An account with this email already exists' });
+      return res
+        .status(409)
+        .json({ error: 'An account with this email already exists', traceId: req.traceId || null });
     }
 
     const now = new Date().toISOString();
@@ -290,25 +396,42 @@ export function createApp(options = {}) {
 
     db.prepare('INSERT INTO user_progress (user_id, updated_at) VALUES (?, ?)').run(userId, now);
 
+    logAuditEvent({
+      req,
+      userId,
+      eventType: 'AUTH_REGISTER',
+      statusCode: 201,
+      metadata: { role, cohort: cohort || null },
+    });
+
     const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     const token = signToken(userRow);
-    return res.status(201).json({ token, user: formatUser(userRow) });
+    return res.status(201).json({ token, user: formatUser(userRow), traceId: req.traceId || null });
   });
 
-  app.post('/api/auth/login', validateBody(loginSchema), (req, res) => {
+  app.post('/api/auth/login', validateWithAudit({ body: loginSchema }), (req, res) => {
     const { email, password } = req.validatedBody;
 
     const userRow = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
     if (!userRow || !bcrypt.compareSync(password, userRow.password_hash)) {
-      return res.status(401).json({ error: 'Invalid email or password' });
+      logAuditEvent({
+        req,
+        userId: userRow?.id || null,
+        eventType: 'AUTH_LOGIN_FAILED',
+        statusCode: 401,
+        metadata: { email },
+      });
+      return res
+        .status(401)
+        .json({ error: 'Invalid email or password', traceId: req.traceId || null });
     }
 
     const token = signToken(userRow);
-    return res.json({ token, user: formatUser(userRow) });
+    return res.json({ token, user: formatUser(userRow), traceId: req.traceId || null });
   });
 
   app.get('/api/auth/me', requireAuth, (req, res) => {
-    res.json({ user: formatUser(req.user) });
+    res.json({ user: formatUser(req.user), traceId: req.traceId || null });
   });
 
   // Progress
@@ -322,66 +445,139 @@ export function createApp(options = {}) {
       );
       record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
     }
-    res.json({ progress: formatProgress(record) });
+    res.json({ progress: formatProgress(record), traceId: req.traceId || null });
   });
 
-  app.put('/api/progress', requireAuth, validateBody(progressPutSchema), (req, res) => {
-    const body = req.validatedBody;
-    const now = new Date().toISOString();
+  app.put(
+    '/api/progress',
+    requireAuth,
+    validateWithAudit({ body: progressPutSchema }),
+    (req, res) => {
+      const body = req.validatedBody;
+      const now = new Date().toISOString();
 
-    let record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
-    if (!record) {
-      db.prepare('INSERT INTO user_progress (user_id, updated_at) VALUES (?, ?)').run(
-        req.user.id,
-        now
-      );
-      record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
-    }
-
-    const nextValues = {};
-    for (const [camelKey, colName] of PROGRESS_FIELDS) {
-      if (camelKey in body && body[camelKey] !== undefined) {
-        nextValues[colName] = JSON.stringify(dedupeStrArray(body[camelKey]));
-      } else {
-        nextValues[colName] = record[colName];
+      let record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
+      if (!record) {
+        db.prepare('INSERT INTO user_progress (user_id, updated_at) VALUES (?, ?)').run(
+          req.user.id,
+          now
+        );
+        record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
       }
+
+      const nextValues = {};
+      for (const [camelKey, colName] of PROGRESS_FIELDS) {
+        if (camelKey in body && body[camelKey] !== undefined) {
+          nextValues[colName] = JSON.stringify(dedupeStrArray(body[camelKey]));
+        } else {
+          nextValues[colName] = record[colName];
+        }
+      }
+
+      const nextNotes =
+        body.labNotes !== undefined ? JSON.stringify(body.labNotes) : record.lab_notes;
+
+      db.prepare(
+        `UPDATE user_progress
+         SET completed_attacks = ?,
+             completed_defenses = ?,
+             completed_quizzes = ?,
+             completed_patches = ?,
+             completed_log_labs = ?,
+             completed_ir_scenarios = ?,
+             lab_notes = ?,
+             updated_at = ?
+         WHERE user_id = ?`
+      ).run(
+        nextValues.completed_attacks,
+        nextValues.completed_defenses,
+        nextValues.completed_quizzes,
+        nextValues.completed_patches,
+        nextValues.completed_log_labs,
+        nextValues.completed_ir_scenarios,
+        nextNotes,
+        now,
+        req.user.id
+      );
+
+      const updated = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
+      res.json({ progress: formatProgress(updated), traceId: req.traceId || null });
     }
+  );
 
-    const nextNotes =
-      body.labNotes !== undefined ? JSON.stringify(body.labNotes) : record.lab_notes;
+  app.post(
+    '/api/progress/sync',
+    requireAuth,
+    validateWithAudit({ body: progressSyncSchema }),
+    (req, res) => {
+      const { scenarioId, attackCompleted, defenseVerified, quizPassed, defenderMetrics } =
+        req.validatedBody;
+      const now = new Date().toISOString();
 
-    db.prepare(
-      `UPDATE user_progress
-       SET completed_attacks = ?,
-           completed_defenses = ?,
-           completed_quizzes = ?,
-           completed_patches = ?,
-           completed_log_labs = ?,
-           completed_ir_scenarios = ?,
-           lab_notes = ?,
-           updated_at = ?
-       WHERE user_id = ?`
-    ).run(
-      nextValues.completed_attacks,
-      nextValues.completed_defenses,
-      nextValues.completed_quizzes,
-      nextValues.completed_patches,
-      nextValues.completed_log_labs,
-      nextValues.completed_ir_scenarios,
-      nextNotes,
-      now,
-      req.user.id
-    );
+      let record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
+      if (!record) {
+        db.prepare('INSERT INTO user_progress (user_id, updated_at) VALUES (?, ?)').run(
+          req.user.id,
+          now
+        );
+        record = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
+      }
 
-    const updated = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
-    res.json({ progress: formatProgress(updated) });
-  });
+      const attacks = JSON.parse(record.completed_attacks || '[]');
+      const defenses = JSON.parse(record.completed_defenses || '[]');
+      const quizzes = JSON.parse(record.completed_quizzes || '[]');
+      const patches = JSON.parse(record.completed_patches || '[]');
+      const logLabs = JSON.parse(record.completed_log_labs || '[]');
+      const irScenarios = JSON.parse(record.completed_ir_scenarios || '[]');
+
+      if (attackCompleted && !attacks.includes(scenarioId)) attacks.push(scenarioId);
+      if (defenseVerified && !defenses.includes(scenarioId)) defenses.push(scenarioId);
+      if (quizPassed && !quizzes.includes(scenarioId)) quizzes.push(scenarioId);
+
+      const mergedPatches = dedupeStrArray([
+        ...patches,
+        ...(defenderMetrics?.completedPatches || []),
+      ]);
+      const mergedLogLabs = dedupeStrArray([
+        ...logLabs,
+        ...(defenderMetrics?.completedLogLabs || []),
+      ]);
+      const mergedIR = dedupeStrArray([
+        ...irScenarios,
+        ...(defenderMetrics?.completedIRScenarios || []),
+      ]);
+
+      db.prepare(
+        `UPDATE user_progress
+         SET completed_attacks = ?,
+             completed_defenses = ?,
+             completed_quizzes = ?,
+             completed_patches = ?,
+             completed_log_labs = ?,
+             completed_ir_scenarios = ?,
+             updated_at = ?
+         WHERE user_id = ?`
+      ).run(
+        JSON.stringify(attacks),
+        JSON.stringify(defenses),
+        JSON.stringify(quizzes),
+        JSON.stringify(mergedPatches),
+        JSON.stringify(mergedLogLabs),
+        JSON.stringify(mergedIR),
+        now,
+        req.user.id
+      );
+
+      const updated = db.prepare('SELECT * FROM user_progress WHERE user_id = ?').get(req.user.id);
+      res.json({ progress: formatProgress(updated), traceId: req.traceId || null });
+    }
+  );
 
   // Assignments
   app.post(
     '/api/assignments',
     requireRoles('instructor', 'admin'),
-    validateBody(assignmentPostSchema),
+    validateWithAudit({ body: assignmentPostSchema }),
     (req, res) => {
       const body = req.validatedBody;
       const assignmentId = body.id || `assign-${Date.now()}`;
@@ -389,7 +585,8 @@ export function createApp(options = {}) {
       const instructions = body.instructions ?? null;
       const dueDate = body.dueDate ?? null;
       const cohort = body.cohort ?? null;
-      const labIdsJson = JSON.stringify(body.labIds);
+      const labIds = body.labIds || body.scenarioIds || [];
+      const labIdsJson = JSON.stringify(labIds);
       const now = new Date().toISOString();
 
       const existing = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
@@ -417,7 +614,9 @@ export function createApp(options = {}) {
       }
 
       const saved = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
-      return res.status(201).json({ assignment: formatAssignment(saved) });
+      return res
+        .status(201)
+        .json({ assignment: formatAssignment(saved), traceId: req.traceId || null });
     }
   );
 
@@ -464,20 +663,20 @@ export function createApp(options = {}) {
       return item;
     });
 
-    res.json({ assignments });
+    res.json({ assignments, traceId: req.traceId || null });
   });
 
   app.post(
     '/api/assignments/:id/complete',
     requireAuth,
-    validateBody(assignmentCompleteSchema),
+    validateWithAudit({ params: assignmentIdParamsSchema, body: assignmentCompleteSchema }),
     (req, res) => {
-      const assignmentId = req.params.id;
+      const assignmentId = req.validatedParams.id;
       const body = req.validatedBody;
 
       const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId);
       if (!assignment) {
-        return res.status(404).json({ error: 'Assignment not found' });
+        return res.status(404).json({ error: 'Assignment not found', traceId: req.traceId || null });
       }
 
       const cleanedLabs = dedupeStrArray(body.completedLabs);
@@ -521,12 +720,12 @@ export function createApp(options = {}) {
           'SELECT * FROM assignment_completions WHERE assignment_id = ? AND user_id = ?'
         )
         .get(assignmentId, req.user.id);
-      return res.json({ completion: formatCompletion(saved) });
+      return res.json({ completion: formatCompletion(saved), traceId: req.traceId || null });
     }
   );
 
   // Replays
-  app.post('/api/replays', validateBody(replayPostSchema), (req, res) => {
+  app.post('/api/replays', validateWithAudit({ body: replayPostSchema }), (req, res) => {
     const body = req.validatedBody;
     const id = crypto.randomUUID();
     const userId = getOptionalUserId(req);
@@ -537,26 +736,48 @@ export function createApp(options = {}) {
        VALUES (?, ?, ?, ?, ?, ?)`
     ).run(id, userId, body.scenarioId, body.scenarioTitle, JSON.stringify(body), now);
 
+    logAuditEvent({
+      req,
+      userId,
+      eventType: 'REPLAY_CREATED',
+      statusCode: 201,
+      metadata: { replayId: id, scenarioId: body.scenarioId, scenarioType: body.scenarioType },
+    });
+
     const saved = db.prepare('SELECT * FROM replays WHERE id = ?').get(id);
-    return res.status(201).json({ id, replay: formatReplay(saved) });
+    return res.status(201).json({ id, replay: formatReplay(saved), traceId: req.traceId || null });
   });
 
-  app.get('/api/replays/:id', (req, res) => {
-    const row = db.prepare('SELECT * FROM replays WHERE id = ?').get(req.params.id);
+  app.get('/api/replays/:id', validateWithAudit({ params: replayIdParamsSchema }), (req, res) => {
+    const row = db.prepare('SELECT * FROM replays WHERE id = ?').get(req.validatedParams.id);
     if (!row) {
-      return res.status(404).json({ error: 'Replay not found' });
+      return res.status(404).json({ error: 'Replay not found', traceId: req.traceId || null });
     }
-    return res.json({ replay: formatReplay(row) });
+    return res.json({ replay: formatReplay(row), traceId: req.traceId || null });
+  });
+
+  // Admin & Instructor Telemetry / Audit Feed
+  app.get('/api/admin/telemetry', requireRoles('instructor', 'admin'), (req, res) => {
+    const limit = Math.min(100, Math.max(1, Number(req.query.limit || 25)));
+    const rows = db
+      .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?')
+      .all(limit);
+
+    res.json({
+      telemetry: getMetrics(),
+      auditLogs: rows.map(formatAuditLog),
+      traceId: req.traceId || null,
+    });
   });
 
   // Global error handler
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
     const status = err.status || 500;
     const message =
       config.nodeEnv === 'production' && status === 500
         ? 'Internal server error'
         : err.message || 'Internal server error';
-    res.status(status).json({ error: message });
+    res.status(status).json({ error: message, traceId: req.traceId || null });
   });
 
   return { app, db };

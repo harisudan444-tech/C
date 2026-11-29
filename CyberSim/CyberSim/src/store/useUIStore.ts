@@ -2,6 +2,9 @@ import { create } from 'zustand';
 
 export type LabMode = 'learn' | 'attack' | 'defend' | 'compare';
 export type MobilePane = 'lesson' | 'stage' | 'visualizer';
+export type CyberTheme = 'soc-obsidian' | 'red-team' | 'enterprise-light';
+
+const VALID_THEMES: CyberTheme[] = ['soc-obsidian', 'red-team', 'enterprise-light'];
 
 interface UIState {
   hasAcceptedEthicalNotice: boolean;
@@ -14,6 +17,10 @@ interface UIState {
   setPacketInspectorOpen: (open: boolean) => void;
   selectedPacket: unknown | null;
   setSelectedPacket: (packet: unknown | null) => void;
+
+  // Multi-Theme Engine (Sprint 1)
+  theme: CyberTheme;
+  setTheme: (theme: CyberTheme) => void;
 
   // Accessibility & Motion-Reduction (Phase 9)
   reducedMotion: boolean;
@@ -35,9 +42,28 @@ const getInitialReducedMotion = (): boolean => {
   }
 };
 
+const getInitialTheme = (): CyberTheme => {
+  if (typeof window === 'undefined') return 'soc-obsidian';
+  try {
+    const stored = localStorage.getItem('cybersim_theme') as CyberTheme | null;
+    if (stored && VALID_THEMES.includes(stored)) return stored;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'soc-obsidian';
+};
+
+const applyThemeToDom = (theme: CyberTheme): void => {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.classList.toggle('dark', theme !== 'enterprise-light');
+};
+
 const initialReduced = getInitialReducedMotion();
+const initialTheme = getInitialTheme();
 if (typeof document !== 'undefined') {
   document.documentElement.classList.toggle('reduced-motion', initialReduced);
+  applyThemeToDom(initialTheme);
 }
 
 export const useUIStore = create<UIState>((set, get) => ({
@@ -59,6 +85,15 @@ export const useUIStore = create<UIState>((set, get) => ({
   selectedPacket: null,
   setSelectedPacket: (packet) =>
     set({ selectedPacket: packet, isPacketInspectorOpen: !!packet }),
+
+  theme: initialTheme,
+  setTheme: (theme: CyberTheme) => {
+    try {
+      localStorage.setItem('cybersim_theme', theme);
+    } catch {}
+    applyThemeToDom(theme);
+    set({ theme });
+  },
 
   reducedMotion: initialReduced,
   setReducedMotion: (enabled: boolean) => {

@@ -161,13 +161,13 @@ export const Defender: React.FC = () => {
         </div>
 
         {/* 3 Module Switcher Tabs */}
-        <div className="flex items-center gap-1 bg-cyber-panel p-1 rounded-xl border border-cyber-border shrink-0">
+        <div className="flex items-center gap-1 bg-cyber-panel p-1 rounded-xl border border-cyber-border shrink-0 light-subpanel">
           <button
             onClick={() => setActiveModule('patch')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
               activeModule === 'patch'
                 ? 'bg-defender text-black font-bold shadow-sm'
-                : 'text-slate-400 hover:text-white'
+                : 'text-slate-400 hover:text-white light-pill'
             }`}
           >
             <Code className="w-3.5 h-3.5" />
@@ -178,8 +178,8 @@ export const Defender: React.FC = () => {
             onClick={() => setActiveModule('soc')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
               activeModule === 'soc'
-                ? 'bg-info text-black font-bold shadow-sm'
-                : 'text-slate-400 hover:text-white'
+                ? 'bg-info text-black font-bold shadow-sm light-pill-active'
+                : 'text-slate-400 hover:text-white light-pill'
             }`}
           >
             <FileText className="w-3.5 h-3.5" />
@@ -190,8 +190,8 @@ export const Defender: React.FC = () => {
             onClick={() => setActiveModule('ir')}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
               activeModule === 'ir'
-                ? 'bg-purple-400 text-black font-bold shadow-sm'
-                : 'text-slate-400 hover:text-white'
+                ? 'bg-purple-400 text-black font-bold shadow-sm light-pill-active'
+                : 'text-slate-400 hover:text-white light-pill'
             }`}
           >
             <Activity className="w-3.5 h-3.5" />

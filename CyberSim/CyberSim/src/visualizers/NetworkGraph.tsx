@@ -4,8 +4,8 @@ import ReactFlow, {
   Controls,
   Node,
   Edge,
-  Position,
-  MarkerType,
+  EdgeProps,
+  getBezierPath,
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 import { motion } from 'framer-motion';
@@ -71,8 +71,65 @@ const NetworkDeviceNode = ({ data }: { data: any }) => {
   );
 };
 
+const PacketFlowEdge: React.FC<EdgeProps> = ({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  style,
+  data,
+}) => {
+  const [edgePath] = getBezierPath({
+    sourceX,
+    sourceY,
+    sourcePosition,
+    targetX,
+    targetY,
+    targetPosition,
+  });
+
+  const strokeColor = (style?.stroke as string) || '#0ea5e9';
+  const isActive = Boolean(data?.active);
+  const isReduced = Boolean(data?.reducedMotion);
+  const midX = (sourceX + targetX) / 2;
+  const midY = (sourceY + targetY) / 2;
+
+  return (
+    <g className="react-flow__edge">
+      <path
+        id={id}
+        d={edgePath}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth={style?.strokeWidth || 2}
+        strokeDasharray={isActive && !isReduced ? '6 4' : undefined}
+      />
+      {isActive && !isReduced && (
+        <>
+          <circle r="5" fill={strokeColor} opacity="0.35">
+            <animateMotion dur="1.8s" repeatCount="indefinite" path={edgePath} />
+          </circle>
+          <circle r="2.6" fill="#ffffff">
+            <animateMotion dur="1.8s" repeatCount="indefinite" path={edgePath} />
+          </circle>
+        </>
+      )}
+      {isActive && isReduced && (
+        <circle cx={midX} cy={midY} r="3.5" fill={strokeColor} stroke="#ffffff" strokeWidth="1" />
+      )}
+    </g>
+  );
+};
+
 const nodeTypes = {
   device: NetworkDeviceNode,
+};
+
+const edgeTypes = {
+  packetFlow: PacketFlowEdge,
 };
 
 export const NetworkGraph: React.FC = () => {
@@ -192,49 +249,61 @@ export const NetworkGraph: React.FC = () => {
     [simulationResult, defenses, events]
   );
 
-  // Define network links
+  // Define network links with animated packet flow indicators
   const initialEdges: Edge[] = useMemo(
     () => [
       {
         id: 'e-att-sw',
+        type: 'packetFlow',
         source: 'attacker',
         target: 'switch',
         animated: !reducedMotion,
+        data: { active: true, reducedMotion },
         style: { stroke: isBreached ? '#ef4444' : '#0ea5e9', strokeWidth: 2 },
       },
       {
         id: 'e-cli-sw',
+        type: 'packetFlow',
         source: 'client',
         target: 'switch',
         animated: !reducedMotion,
+        data: { active: true, reducedMotion },
         style: { stroke: '#0ea5e9', strokeWidth: 2 },
       },
       {
         id: 'e-sw-rt',
+        type: 'packetFlow',
         source: 'switch',
         target: 'router',
         animated: !reducedMotion,
+        data: { active: true, reducedMotion },
         style: { stroke: isBreached ? '#ef4444' : '#0ea5e9', strokeWidth: 2 },
       },
       {
         id: 'e-rt-fw',
+        type: 'packetFlow',
         source: 'router',
         target: 'firewall',
         animated: !reducedMotion,
+        data: { active: true, reducedMotion },
         style: { stroke: isProtected ? '#10b981' : isBreached ? '#ef4444' : '#0ea5e9', strokeWidth: 2 },
       },
       {
         id: 'e-fw-web',
+        type: 'packetFlow',
         source: 'firewall',
         target: 'web-server',
         animated: !reducedMotion && !isProtected,
+        data: { active: !isProtected, reducedMotion },
         style: { stroke: isProtected ? '#232d3f' : isBreached ? '#ef4444' : '#0ea5e9', strokeWidth: 2 },
       },
       {
         id: 'e-fw-dns',
+        type: 'packetFlow',
         source: 'firewall',
         target: 'dns-server',
         animated: !reducedMotion,
+        data: { active: true, reducedMotion },
         style: { stroke: '#0ea5e9', strokeWidth: 2 },
       },
     ],
@@ -286,6 +355,7 @@ export const NetworkGraph: React.FC = () => {
           nodes={initialNodes}
           edges={initialEdges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           onNodeClick={handleOpenInspector}
           onEdgeClick={handleOpenInspector}
           fitView

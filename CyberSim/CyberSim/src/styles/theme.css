@@ -3,53 +3,356 @@
 @tailwind utilities;
 
 @layer base {
-  :root {
-    --color-canvas: #0b0f17;
-    --color-panel: #131924;
-    --color-card: #161e2e;
-    --color-border: #232d3f;
-    --color-attacker: #ef4444;
+  /* Theme 1: SOC Obsidian (Default) */
+  :root,
+  [data-theme='soc-obsidian'] {
+    --color-canvas: #040711;
+    --color-panel: rgba(8, 15, 30, 0.72);
+    --color-card: rgba(10, 19, 38, 0.76);
+    --color-card-hover: rgba(15, 28, 54, 0.88);
+    --color-border: rgba(0, 240, 255, 0.24);
+    --color-border-subtle: rgba(255, 170, 0, 0.18);
+    --color-text: #f8fafc;
+    --color-text-muted: #94a3b8;
+    --color-attacker: #ff2a5f;
+    --color-defender: #10b981;
+    --color-suspicious: #ffaa00;
+    --color-info: #00f0ff;
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 12px 32px rgba(2, 6, 23, 0.55);
+    --card-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 0 24px rgba(0, 240, 255, 0.20), 0 0 12px rgba(255, 170, 0, 0.12);
+    --surface-blur: blur(20px) saturate(160%);
+  }
+
+  /* Theme 2: Red Team Terminal */
+  [data-theme='red-team'] {
+    --color-canvas: #050505;
+    --color-panel: rgba(14, 7, 10, 0.80);
+    --color-card: rgba(20, 9, 14, 0.84);
+    --color-card-hover: rgba(32, 12, 20, 0.92);
+    --color-border: rgba(255, 42, 95, 0.34);
+    --color-border-subtle: rgba(16, 185, 129, 0.22);
+    --color-text: #fff1f2;
+    --color-text-muted: #fda4af;
+    --color-attacker: #ff2a5f;
     --color-defender: #10b981;
     --color-suspicious: #f59e0b;
-    --color-info: #0ea5e9;
+    --color-info: #ff2a5f;
+    --card-shadow: inset 0 1px 0 rgba(255, 42, 95, 0.16), 0 12px 30px rgba(0, 0, 0, 0.70);
+    --card-hover-shadow: inset 0 1px 0 rgba(16, 185, 129, 0.22), 0 0 24px rgba(255, 42, 95, 0.25);
+    --surface-blur: blur(16px) saturate(140%);
+  }
+
+  /* Theme 3: Enterprise Light */
+  [data-theme='enterprise-light'] {
+    --color-canvas: #f4f7fb;
+    --color-panel: rgba(255, 255, 255, 0.86);
+    --color-card: rgba(255, 255, 255, 0.90);
+    --color-card-hover: rgba(255, 255, 255, 0.98);
+    --color-border: rgba(37, 99, 235, 0.16);
+    --color-border-subtle: rgba(15, 23, 42, 0.10);
+    --color-text: #0f172a;
+    --color-text-muted: #334155;
+    --color-attacker: #dc2626;
+    --color-defender: #059669;
+    --color-suspicious: #d97706;
+    --color-info: #2563eb;
+    --card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 8px 24px -4px rgba(15, 23, 42, 0.08);
+    --card-hover-shadow: inset 0 1px 0 rgba(255, 255, 255, 1), 0 12px 28px -4px rgba(37, 99, 235, 0.16);
+    --surface-blur: blur(16px) saturate(140%);
   }
 
   body {
-    background-color: #0b0f17;
-    background-image: 
-      radial-gradient(circle at 50% 10%, rgba(14, 165, 233, 0.05) 0%, transparent 60%),
-      linear-gradient(rgba(35, 45, 63, 0.22) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(35, 45, 63, 0.22) 1px, transparent 1px);
-    background-size: 100% 100%, 32px 32px, 32px 32px;
-    color: #f8fafc;
+    background-color: var(--color-canvas);
+    color: var(--color-text);
     overflow-x: hidden;
   }
 
-  /* Custom dark scrollbars */
+  [data-theme='enterprise-light'] body {
+    background-image:
+      radial-gradient(#cbd5e1 1px, transparent 1px),
+      linear-gradient(135deg, #f4f7fb 0%, #e8f0fe 100%);
+    background-size: 20px 20px, 100% 100%;
+  }
+
+  [data-theme='red-team'] body {
+    background-image: repeating-linear-gradient(
+      0deg,
+      rgba(255, 42, 95, 0.03) 0px,
+      rgba(255, 42, 95, 0.03) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+  }
+
+  /* Enterprise Light high-contrast typography overrides */
+  [data-theme='enterprise-light'] .text-white:not(.bg-info):not(.bg-attacker):not(.bg-defender):not(.bg-amber-500):not(.bg-blue-600):not(.code-surface *) {
+    color: #0f172a;
+  }
+  [data-theme='enterprise-light'] .text-slate-100:not(.code-surface *),
+  [data-theme='enterprise-light'] .text-slate-200:not(.code-surface *),
+  [data-theme='enterprise-light'] .text-slate-300:not(.code-surface *) {
+    color: #334155;
+  }
+  [data-theme='enterprise-light'] .text-slate-400:not(.code-surface *),
+  [data-theme='enterprise-light'] .text-slate-500:not(.code-surface *) {
+    color: #475569;
+  }
+  [data-theme='enterprise-light'] .text-cyan-300,
+  [data-theme='enterprise-light'] .text-sky-300 {
+    color: #2563eb;
+  }
+  [data-theme='enterprise-light'] .text-amber-300,
+  [data-theme='enterprise-light'] .text-yellow-300 {
+    color: #b45309;
+  }
+  [data-theme='enterprise-light'] .text-emerald-300,
+  [data-theme='enterprise-light'] .text-emerald-400 {
+    color: #059669;
+  }
+  [data-theme='enterprise-light'] .text-rose-300 {
+    color: #dc2626;
+  }
+  [data-theme='enterprise-light'] .text-purple-300 {
+    color: #7e22ce;
+  }
+
+  /* Enterprise Light: Sub-components, Filter Pills, Domain Badges, Difficulty Tags & Tabs */
+  [data-theme='enterprise-light'] .light-pill {
+    background-color: rgba(241, 245, 249, 0.95);
+    border: 1px solid #cbd5e1;
+    color: #1e293b;
+  }
+  [data-theme='enterprise-light'] .light-pill:hover {
+    background-color: #e0e7ff;
+    border-color: #93c5fd;
+    color: #1e3a8a;
+  }
+  [data-theme='enterprise-light'] .light-pill-active {
+    background-color: #2563eb !important;
+    border-color: #2563eb !important;
+    color: #ffffff !important;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+  }
+  [data-theme='enterprise-light'] .light-pill-active svg {
+    color: #ffffff !important;
+  }
+
+  /* Active solid buttons (Attack, Defend, Info, Royal Blue) */
+  [data-theme='enterprise-light'] button[class~='bg-info'],
+  [data-theme='enterprise-light'] button[class~='bg-defender'],
+  [data-theme='enterprise-light'] button[class~='bg-attacker'],
+  [data-theme='enterprise-light'] a[class~='bg-info'] {
+    color: #ffffff !important;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+  }
+
+  /* Secondary buttons & sub-panels inside Lab / Defender / Sandbox */
+  [data-theme='enterprise-light'] .light-subpanel {
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+  }
+  [data-theme='enterprise-light'] .light-btn-secondary {
+    background-color: #eef2f6;
+    border: 1px solid #cbd5e1;
+    color: #1e293b;
+  }
+  [data-theme='enterprise-light'] .light-btn-secondary:hover {
+    background-color: #e0e7ff;
+    border-color: #93c5fd;
+    color: #1e3a8a;
+  }
+
+  /* Daylight Domain & Difficulty Badges on Lab Cards */
+  [data-theme='enterprise-light'] [data-domain='web'],
+  [data-theme='enterprise-light'] [data-domain='network'] {
+    background-color: #f0f9ff;
+    color: #0369a1;
+    border-color: #bae6fd;
+  }
+  [data-theme='enterprise-light'] [data-domain='social'] {
+    background-color: #fffbeb;
+    color: #92400e;
+    border-color: #fde68a;
+  }
+  [data-theme='enterprise-light'] [data-domain='system'] {
+    background-color: #fff1f2;
+    color: #be123c;
+    border-color: #fecdd3;
+  }
+  [data-theme='enterprise-light'] [data-domain='crypto'] {
+    background-color: #faf5ff;
+    color: #7e22ce;
+    border-color: #e9d5ff;
+  }
+
+  [data-theme='enterprise-light'] [data-difficulty='beginner'] {
+    background-color: #ecfdf5;
+    color: #047857;
+    border-color: #a7f3d0;
+  }
+  [data-theme='enterprise-light'] [data-difficulty='intermediate'] {
+    background-color: #fffbeb;
+    color: #92400e;
+    border-color: #fde68a;
+  }
+  [data-theme='enterprise-light'] [data-difficulty='advanced'] {
+    background-color: #fff1f2;
+    color: #be123c;
+    border-color: #fecdd3;
+  }
+
+  [data-theme='enterprise-light'] [data-tag-pill='true'] {
+    background-color: #f8fafc;
+    color: #334155;
+    border-color: #cbd5e1;
+  }
+
+  /* Catch-all Frosted Daylight Glass Overrides for remaining dark containers */
+  [data-theme='enterprise-light'] .bg-cyber-panel:not(.code-surface):not(.code-editor-surface):not(.terminal-surface),
+  [data-theme='enterprise-light'] .bg-cyber-card:not(.code-surface):not(.code-editor-surface):not(.terminal-surface),
+  [data-theme='enterprise-light'] [class*='bg-cyber-panel']:not(.code-surface):not(.code-editor-surface):not(.terminal-surface),
+  [data-theme='enterprise-light'] [class*='bg-cyber-card']:not(.code-surface):not(.code-editor-surface):not(.terminal-surface),
+  [data-theme='enterprise-light'] .bg-cyber-dark:not(.code-surface):not(.code-editor-surface):not(.terminal-surface),
+  [data-theme='enterprise-light'] .bg-slate-900:not(.code-surface):not(.code-editor-surface):not(.terminal-surface):not(pre):not(code),
+  [data-theme='enterprise-light'] .bg-slate-950:not(.code-surface):not(.code-editor-surface):not(.terminal-surface):not(pre):not(code),
+  [data-theme='enterprise-light'] .bg-black\/40:not(.code-surface):not(.code-editor-surface):not(.terminal-surface) {
+    background-color: rgba(255, 255, 255, 0.90) !important;
+    color: #0f172a !important;
+    border-color: rgba(148, 163, 184, 0.35) !important;
+    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+  }
+
+  /* Light-mode Hero, Search Input, Nav Pills, and Launch Lab Button */
+  [data-theme='enterprise-light'] .light-hero-subtitle {
+    color: #334155 !important;
+  }
+  [data-theme='enterprise-light'] .light-hero-gradient {
+    background-image: linear-gradient(to right, #2563eb, #4f46e5, #0891b2) !important;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent !important;
+  }
+  [data-theme='enterprise-light'] .light-search-input,
+  [data-theme='enterprise-light'] input:not(.terminal-surface *):not(.code-surface *),
+  [data-theme='enterprise-light'] textarea:not(.terminal-surface *):not(.code-surface *),
+  [data-theme='enterprise-light'] select:not(.terminal-surface *):not(.code-surface *) {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  }
+  [data-theme='enterprise-light'] .light-search-input::placeholder {
+    color: #94a3b8 !important;
+  }
+  [data-theme='enterprise-light'] .light-search-input:focus {
+    border-color: #3b82f6 !important;
+  }
+
+  [data-theme='enterprise-light'] .light-nav-pill {
+    background-color: rgba(255, 255, 255, 0.92) !important;
+    color: #1e293b !important;
+    border-color: #cbd5e1 !important;
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+  }
+  [data-theme='enterprise-light'] .light-nav-pill:hover {
+    background-color: #f8fafc !important;
+    border-color: #93c5fd !important;
+  }
+
+  [data-theme='enterprise-light'] .light-lab-card {
+    background-color: rgba(255, 255, 255, 0.92) !important;
+    border-color: rgba(148, 163, 184, 0.35) !important;
+  }
+  [data-theme='enterprise-light'] .light-lab-card h3 {
+    color: #0f172a !important;
+  }
+  [data-theme='enterprise-light'] .light-lab-card p {
+    color: #475569 !important;
+  }
+  [data-theme='enterprise-light'] .light-launch-btn {
+    background-color: #2563eb !important;
+    color: #ffffff !important;
+    border-color: #2563eb !important;
+    box-shadow: 0 2px 8px rgba(37, 99, 235, 0.25);
+  }
+  [data-theme='enterprise-light'] .light-launch-btn:hover {
+    background-color: #1d4ed8 !important;
+  }
+
+  /* Custom scrollbars */
   ::-webkit-scrollbar {
     width: 6px;
     height: 6px;
   }
   ::-webkit-scrollbar-track {
-    background: #0b0f17;
+    background: var(--color-canvas);
   }
   ::-webkit-scrollbar-thumb {
-    background: #232d3f;
+    background: var(--color-border);
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #334155;
+    background: var(--color-info);
   }
+}
+
+/* Dynamic Theme-Bound Glassmorphism & Texture Overlays */
+.bg-cyber-panel,
+.bg-cyber-card,
+.bg-surface-card,
+.bg-surface-elevated,
+.hud-glass {
+  backdrop-filter: var(--surface-blur);
+  -webkit-backdrop-filter: var(--surface-blur);
+  box-shadow: var(--card-shadow);
+}
+
+[data-theme='red-team'] .bg-cyber-panel,
+[data-theme='red-team'] .bg-cyber-card,
+[data-theme='red-team'] .hud-glass {
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 42, 95, 0.025) 0px,
+    rgba(255, 42, 95, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.hud-card-hover {
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, transform 0.22s ease;
+}
+
+.hud-card-hover:hover {
+  border-color: var(--color-info);
+  box-shadow: var(--card-hover-shadow);
+}
+
+/* Keep code editors & simulated CLI terminals dark-themed (#0a0f1c) across all modes */
+.code-surface,
+.code-editor-surface,
+.terminal-surface {
+  background-color: #0a0f1c !important;
+  color: #f8fafc !important;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+[data-theme='enterprise-light'] pre,
+[data-theme='enterprise-light'] code {
+  background-color: #0a0f1c;
+  color: #e2e8f0;
 }
 
 @keyframes pulse-red {
   0%, 100% {
-    box-shadow: 0 0 8px rgba(239, 68, 68, 0.4);
-    border-color: #ef4444;
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.45);
+    border-color: var(--color-attacker);
   }
   50% {
-    box-shadow: 0 0 20px rgba(239, 68, 68, 0.8);
-    border-color: #f87171;
+    box-shadow: 0 0 20px rgba(239, 68, 68, 0.85);
+    border-color: #fb7185;
   }
 }
 
@@ -58,7 +361,7 @@
 }
 
 .terminal-glow {
-  box-shadow: 0 0 15px rgba(14, 165, 233, 0.25);
+  box-shadow: 0 0 18px rgba(0, 229, 255, 0.25);
 }
 
 /* Accessibility: Reduced Motion Support (PROJECT_SPEC Section 8.4) */

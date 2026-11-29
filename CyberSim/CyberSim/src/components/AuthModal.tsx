@@ -16,6 +16,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
   const [role, setRole] = useState<UserRole>('student');
   const [cohort, setCohort] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [traceId, setTraceId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   if (!isOpen) return null;
@@ -23,6 +24,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setTraceId(null);
     setLoading(true);
 
     try {
@@ -39,6 +41,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
 
       if (!res.success || !res.user) {
         setError(res.message || 'Authentication failed.');
+        setTraceId(res.traceId || null);
         setLoading(false);
         return;
       }
@@ -109,7 +112,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onAuthSuc
           {error && (
             <div className="flex items-start gap-2 p-2.5 rounded-lg bg-attacker/10 border border-attacker/30 text-xs text-red-300">
               <AlertCircle className="w-4 h-4 text-attacker shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <div className="space-y-1">
+                <div>{error}</div>
+                {traceId && (
+                  <div className="text-[10px] font-mono text-slate-400">
+                    Trace ID: {traceId}
+                  </div>
+                )}
+              </div>
             </div>
           )}
 

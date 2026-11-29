@@ -90,7 +90,7 @@ export const Lab: React.FC = () => {
   ];
 
   return (
-    <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-cyber-canvas relative">
+    <div className="flex-1 flex flex-col h-full min-h-0 overflow-hidden bg-cyber-canvas relative z-10">
       <PacketInspector />
 
       {/* Lab Header Top Bar (Section 8.2) */}
@@ -135,7 +135,7 @@ export const Lab: React.FC = () => {
         <div className="flex items-center gap-2 shrink-0">
           <Link
             to="/results"
-            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold text-slate-300 hover:text-white bg-cyber-card hover:bg-cyber-panel border border-cyber-border transition-all shadow-sm"
+            className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold text-slate-300 hover:text-white bg-cyber-card hover:bg-cyber-panel border border-cyber-border transition-all shadow-sm light-btn-secondary"
             title="View Lab Execution Report & Take Knowledge Quiz"
           >
             <HelpCircle className="w-3.5 h-3.5 text-info" />
@@ -143,7 +143,7 @@ export const Lab: React.FC = () => {
           </Link>
 
           {/* Mode Switcher Tabs: [Learn][Attack][Defend][Compare] (Section 8.3) */}
-          <div className="flex items-center gap-1 bg-cyber-card p-1 rounded-lg border border-cyber-border shrink-0">
+          <div className="flex items-center gap-1 bg-cyber-card p-1 rounded-lg border border-cyber-border shrink-0 light-subpanel">
           {modes.map((m) => {
             const Icon = m.icon;
             const isActive = activeLabMode === m.id;
@@ -158,8 +158,8 @@ export const Lab: React.FC = () => {
                       ? 'bg-attacker text-white shadow-sm'
                       : m.id === 'defend'
                       ? 'bg-defender text-white shadow-sm'
-                      : 'bg-info text-white shadow-sm'
-                    : 'text-slate-400 hover:text-white hover:bg-cyber-panel'
+                      : 'bg-info text-white shadow-sm light-pill-active'
+                    : 'text-slate-400 hover:text-white hover:bg-cyber-panel light-pill'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -203,7 +203,7 @@ export const Lab: React.FC = () => {
 
           {/* Center Pane: Simulation Stage (cols 5) */}
           <div
-            className={`lg:col-span-5 flex flex-col overflow-hidden ${
+            className={`lg:col-span-5 code-surface rounded-xl flex flex-col overflow-hidden ${
               mobileActivePane !== 'stage' ? 'hidden lg:flex flex-col' : 'flex flex-col'
             }`}
           >
@@ -222,7 +222,7 @@ export const Lab: React.FC = () => {
 
         {/* Lower Row: Payload Console (60%) + Defense Panel (40%) with guaranteed min-height */}
         <div className="min-h-[220px] md:h-56 grid grid-cols-1 md:grid-cols-12 gap-3 shrink-0 pb-2">
-          <div className="md:col-span-7 h-full min-h-[220px]">
+          <div className="md:col-span-7 h-full min-h-[220px] code-surface rounded-xl">
             <PayloadConsole />
           </div>
           <div className="md:col-span-5 h-full min-h-[220px]">

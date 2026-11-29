@@ -13,6 +13,8 @@ import {
   Shield,
   Layers,
   Sparkles,
+  Activity,
+  RefreshCw,
 } from 'lucide-react';
 import { scenarioCatalog } from '@/scenarios/catalog';
 import {
@@ -21,7 +23,7 @@ import {
   decodeAssignmentBundle,
   generateAssignmentShareUrl,
 } from '@/utils/assignmentBundle';
-import { apiClient } from '@/services/apiClient';
+import { apiClient, AdminTelemetryResponse } from '@/services/apiClient';
 
 export const Instructor: React.FC = () => {
   const navigate = useNavigate();
@@ -48,6 +50,15 @@ export const Instructor: React.FC = () => {
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [importInput, setImportInput] = useState('');
   const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [telemetryData, setTelemetryData] = useState<AdminTelemetryResponse | null>(null);
+  const [loadingTelemetry, setLoadingTelemetry] = useState(false);
+
+  const handleLoadTelemetry = async () => {
+    setLoadingTelemetry(true);
+    const res = await apiClient.fetchAdminTelemetry(20);
+    setTelemetryData(res);
+    setLoadingTelemetry(false);
+  };
 
   // Group scenarios by category
   const categories: Array<'web' | 'network' | 'social' | 'system' | 'crypto'> = [
@@ -95,12 +106,16 @@ export const Instructor: React.FC = () => {
     setTimeout(() => setCopiedLink(false), 2500);
 
     const res = await apiClient.publishAssignment(currentBundle, cohort.trim() || undefined);
-    setShareStatus(
-      res.source === 'remote-api'
-        ? 'Published to /api/assignments & copied link.'
-        : 'Saved locally (offline) & copied link.'
-    );
-    setTimeout(() => setShareStatus(null), 3500);
+    if (!res.success && res.source === 'remote-api') {
+      setShareStatus(`Validation error: ${res.message}${res.traceId ? ` [Trace: ${res.traceId.slice(0, 8)}]` : ''}`);
+    } else {
+      setShareStatus(
+        res.source === 'remote-api'
+          ? `Published to /api/assignments & copied link.${res.traceId ? ` [Trace: ${res.traceId.slice(0, 8)}]` : ''}`
+          : 'Saved locally (offline) & copied link.'
+      );
+    }
+    setTimeout(() => setShareStatus(null), 4000);
   };
 
   const handleDownloadBundleJson = () => {
@@ -407,6 +422,97 @@ export const Instructor: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Security Telemetry & Audit Feed (Sprint 2) */}
+      <section className="p-5 rounded-xl bg-cyber-panel border border-cyber-border space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Activity className="w-4 h-4 text-info" />
+              <span>Security Telemetry &amp; Audit Feed</span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Inspect live OpenTelemetry API latency, route error rates, and recent security audit events.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleLoadTelemetry}
+            disabled={loadingTelemetry}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info/15 border border-info/40 hover:bg-info/25 text-info text-xs font-semibold transition-all disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingTelemetry ? 'animate-spin' : ''}`} />
+            <span>{telemetryData ? 'Refresh Telemetry' : 'Load Live Telemetry'}</span>
+          </button>
+        </div>
+
+        {telemetryData && !telemetryData.success && (
+          <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 font-mono">
+            {telemetryData.message}
+          </div>
+        )}
+
+        {telemetryData?.success && telemetryData.telemetry && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
+              <div className="p-3 rounded-lg bg-cyber-card border border-cyber-border">
+                <div className="text-slate-400 text-[10px] uppercase">Service</div>
+                <div className="text-white font-bold mt-0.5">{telemetryData.telemetry.service}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-cyber-card border border-cyber-border">
+                <div className="text-slate-400 text-[10px] uppercase">Total Requests</div>
+                <div className="text-info font-bold mt-0.5">{telemetryData.telemetry.totalRequests}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-cyber-card border border-cyber-border">
+                <div className="text-slate-400 text-[10px] uppercase">Error Rate</div>
+                <div className="text-amber-300 font-bold mt-0.5">
+                  {Math.round(telemetryData.telemetry.errorRate * 100)}%
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-cyber-card border border-cyber-border">
+                <div className="text-slate-400 text-[10px] uppercase">Avg Latency</div>
+                <div className="text-defender font-bold mt-0.5">
+                  {telemetryData.telemetry.avgLatencyMs} ms
+                </div>
+              </div>
+            </div>
+
+            {telemetryData.auditLogs && telemetryData.auditLogs.length > 0 && (
+              <div className="rounded-lg border border-cyber-border overflow-hidden">
+                <div className="px-3 py-2 bg-cyber-card border-b border-cyber-border text-[11px] font-mono font-bold text-slate-300">
+                  Recent Security Audit Events ({telemetryData.auditLogs.length})
+                </div>
+                <div className="max-h-52 overflow-y-auto divide-y divide-cyber-border/60">
+                  {telemetryData.auditLogs.map((log) => (
+                    <div
+                      key={log.id}
+                      className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            log.statusCode >= 400
+                              ? 'bg-attacker/15 text-attacker border border-attacker/30'
+                              : 'bg-defender/15 text-defender border border-defender/30'
+                          }`}
+                        >
+                          {log.statusCode}
+                        </span>
+                        <span className="text-white font-semibold">{log.eventType}</span>
+                        <span className="text-slate-400">{log.route}</span>
+                      </div>
+                      <div className="text-slate-500 text-[10px]">
+                        {log.traceId ? `trace:${log.traceId.slice(0, 8)}` : ''} •{' '}
+                        {new Date(log.createdAt).toLocaleTimeString()}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

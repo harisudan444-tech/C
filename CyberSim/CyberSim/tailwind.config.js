@@ -9,13 +9,26 @@ export default {
     extend: {
       colors: {
         cyber: {
-          canvas: '#0b0f17',
-          panel: '#131924',
-          card: '#161e2e',
-          cardHover: '#1c263a',
-          border: '#232d3f',
-          borderSubtle: '#1e293b',
-          borderHover: '#0ea5e9',
+          canvas: 'var(--color-canvas)',
+          panel: 'var(--color-panel)',
+          card: 'var(--color-card)',
+          cardHover: 'var(--color-card-hover)',
+          border: 'var(--color-border)',
+          borderSubtle: 'var(--color-border-subtle)',
+          borderHover: 'var(--color-info)',
+        },
+        surface: {
+          canvas: 'var(--color-canvas)',
+          card: 'var(--color-card)',
+          elevated: 'var(--color-panel)',
+        },
+        content: {
+          primary: 'var(--color-text)',
+          secondary: 'var(--color-text-muted)',
+        },
+        edge: {
+          subtle: 'var(--color-border-subtle)',
+          accent: 'var(--color-border)',
         },
         attacker: {
           DEFAULT: '#ef4444',

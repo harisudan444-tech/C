@@ -251,6 +251,7 @@ describe('CyberSim Node.js Backend API', () => {
     });
     const instToken = (await instRes.json()).token;
 
+    // Public registration rejects non-student/instructor roles
     const adminRes = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -261,7 +262,7 @@ describe('CyberSim Node.js Backend API', () => {
         role: 'admin',
       }),
     });
-    const adminToken = (await adminRes.json()).token;
+    assert.equal(adminRes.status, 400);
 
     // Student gets 403 Forbidden
     const forbidden = await fetch(`${baseUrl}/assignments`, {
@@ -290,12 +291,11 @@ describe('CyberSim Node.js Backend API', () => {
     });
     assert.equal(created.status, 201);
 
-    // Admin can also create assignments
-    const adminCreated = await fetch(`${baseUrl}/assignments`, {
+    const created2 = await fetch(`${baseUrl}/assignments`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${adminToken}`,
+        Authorization: `Bearer ${instToken}`,
       },
       body: JSON.stringify({
         id: 'assign-2',
@@ -304,7 +304,7 @@ describe('CyberSim Node.js Backend API', () => {
         cohort: 'SEC-402',
       }),
     });
-    assert.equal(adminCreated.status, 201);
+    assert.equal(created2.status, 201);
 
     // Student records completion
     const complete = await fetch(`${baseUrl}/assignments/assign-1/complete`, {

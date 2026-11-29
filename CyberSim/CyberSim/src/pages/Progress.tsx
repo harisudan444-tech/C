@@ -37,10 +37,47 @@ export const Progress: React.FC = () => {
   } = progressState;
 
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [selectedMatrixTag, setSelectedMatrixTag] = useState<{
+    kind: 'owasp' | 'mitre';
+    tag: string;
+  } | null>(null);
 
   // Exclude internal dummy-demo lab
   const scenarios = scenarioCatalog.filter((s) => s.id !== 'dummy-demo');
   const total = scenarios.length;
+
+  const owaspMatrix = React.useMemo(() => {
+    const groups = new Map<string, typeof scenarios>();
+    for (const sc of scenarios) {
+      const code = sc.tags.owasp ? sc.tags.owasp.split(':')[0].trim() : 'Unclassified';
+      groups.set(code, [...(groups.get(code) || []), sc]);
+    }
+    return Array.from(groups.entries()).map(([tag, labs]) => {
+      const done = labs.filter((l) => isCompleted(l.id)).length;
+      const pct = labs.length ? Math.round((done / labs.length) * 100) : 0;
+      return { tag, labs, done, pct };
+    });
+  }, [scenarios, completedAttacks, completedDefenses]);
+
+  const mitreMatrix = React.useMemo(() => {
+    const groups = new Map<string, typeof scenarios>();
+    for (const sc of scenarios) {
+      const code = sc.tags.mitre ? sc.tags.mitre.split(' ')[0].trim() : 'T-Other';
+      groups.set(code, [...(groups.get(code) || []), sc]);
+    }
+    return Array.from(groups.entries()).map(([tag, labs]) => {
+      const done = labs.filter((l) => isCompleted(l.id)).length;
+      const pct = labs.length ? Math.round((done / labs.length) * 100) : 0;
+      return { tag, labs, done, pct };
+    });
+  }, [scenarios, completedAttacks, completedDefenses]);
+
+  const getHeatClass = (pct: number) => {
+    if (pct === 100) return 'bg-emerald-500/25 border-emerald-400/60 text-emerald-300';
+    if (pct >= 50) return 'bg-cyan-500/20 border-cyan-400/50 text-cyan-300';
+    if (pct > 0) return 'bg-amber-500/20 border-amber-400/50 text-amber-300';
+    return 'bg-cyber-card border-cyber-border text-slate-400 hover:border-info/50';
+  };
 
   const attackDoneCount = completedAttacks.filter((id) => scenarios.some((s) => s.id === id)).length;
   const defenseDoneCount = completedDefenses.filter((id) => scenarios.some((s) => s.id === id)).length;
@@ -305,6 +342,120 @@ export const Progress: React.FC = () => {
           );
         })}
       </div>
+
+      {/* Interactive MITRE ATT&CK & OWASP Coverage Matrix Heatmap (Sprint 1) */}
+      <section className="p-5 rounded-xl bg-cyber-panel border border-cyber-border space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-white flex items-center gap-2">
+              <Shield className="w-4 h-4 text-info" />
+              <span>MITRE ATT&amp;CK &amp; OWASP Coverage Matrix</span>
+            </h2>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Click any taxonomy cell to inspect matching labs and jump directly into practice.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
+            <span className="px-1.5 py-0.5 rounded bg-cyber-card border border-cyber-border">0%</span>
+            <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300">1–49%</span>
+            <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-300">50–99%</span>
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/60 text-emerald-300">100%</span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-2">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+              OWASP Top 10 Coverage
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {owaspMatrix.map((cell) => {
+                const isSelected =
+                  selectedMatrixTag?.kind === 'owasp' && selectedMatrixTag.tag === cell.tag;
+                return (
+                  <button
+                    key={cell.tag}
+                    type="button"
+                    onClick={() =>
+                      setSelectedMatrixTag(isSelected ? null : { kind: 'owasp', tag: cell.tag })
+                    }
+                    className={`p-2.5 rounded-lg border text-left transition-all font-mono ${getHeatClass(
+                      cell.pct
+                    )} ${isSelected ? 'ring-2 ring-info' : ''}`}
+                  >
+                    <div className="text-xs font-bold truncate">{cell.tag}</div>
+                    <div className="text-[10px] opacity-85 mt-0.5">
+                      {cell.done}/{cell.labs.length} ({cell.pct}%)
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+              MITRE ATT&amp;CK Techniques
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {mitreMatrix.map((cell) => {
+                const isSelected =
+                  selectedMatrixTag?.kind === 'mitre' && selectedMatrixTag.tag === cell.tag;
+                return (
+                  <button
+                    key={cell.tag}
+                    type="button"
+                    onClick={() =>
+                      setSelectedMatrixTag(isSelected ? null : { kind: 'mitre', tag: cell.tag })
+                    }
+                    className={`p-2.5 rounded-lg border text-left transition-all font-mono ${getHeatClass(
+                      cell.pct
+                    )} ${isSelected ? 'ring-2 ring-info' : ''}`}
+                  >
+                    <div className="text-xs font-bold truncate">{cell.tag}</div>
+                    <div className="text-[10px] opacity-85 mt-0.5">
+                      {cell.done}/{cell.labs.length} ({cell.pct}%)
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        {selectedMatrixTag && (
+          <div className="p-3 rounded-lg bg-cyber-card border border-info/35 space-y-2">
+            <div className="flex items-center justify-between text-xs font-mono">
+              <span className="text-info font-bold">
+                {selectedMatrixTag.kind.toUpperCase()} :: {selectedMatrixTag.tag}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedMatrixTag(null)}
+                className="text-slate-400 hover:text-white text-[11px]"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {(selectedMatrixTag.kind === 'owasp' ? owaspMatrix : mitreMatrix)
+                .find((c) => c.tag === selectedMatrixTag.tag)
+                ?.labs.map((lab) => (
+                  <Link
+                    key={lab.id}
+                    to={`/lab/${lab.id}`}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyber-panel border border-cyber-border hover:border-info text-xs text-white transition-colors"
+                  >
+                    <span>{lab.title}</span>
+                    {isCompleted(lab.id) && (
+                      <CheckCircle2 className="w-3 h-3 text-defender" />
+                    )}
+                  </Link>
+                ))}
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

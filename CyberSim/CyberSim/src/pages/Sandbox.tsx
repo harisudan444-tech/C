@@ -41,13 +41,13 @@ export const Sandbox: React.FC = () => {
       </div>
 
       {/* Mode Switcher Tabs */}
-      <div className="flex flex-wrap items-center gap-2 bg-cyber-panel/80 p-1.5 rounded-xl border border-cyber-border font-sans text-xs">
+      <div className="flex flex-wrap items-center gap-2 bg-cyber-panel/80 p-1.5 rounded-xl border border-cyber-border font-sans text-xs light-subpanel">
         <button
           onClick={() => setActiveMode('corpportal')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
             activeMode === 'corpportal'
-              ? 'bg-info text-white shadow-md'
-              : 'text-slate-400 hover:text-white hover:bg-cyber-card'
+              ? 'bg-info text-white shadow-md light-pill-active'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card light-pill'
           }`}
         >
           <Globe className="w-4 h-4" />
@@ -58,8 +58,8 @@ export const Sandbox: React.FC = () => {
           onClick={() => setActiveMode('terminal')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
             activeMode === 'terminal'
-              ? 'bg-info text-white shadow-md'
-              : 'text-slate-400 hover:text-white hover:bg-cyber-card'
+              ? 'bg-info text-white shadow-md light-pill-active'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card light-pill'
           }`}
         >
           <Terminal className="w-4 h-4" />
@@ -70,8 +70,8 @@ export const Sandbox: React.FC = () => {
           onClick={() => setActiveMode('range')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
             activeMode === 'range'
-              ? 'bg-info text-white shadow-md'
-              : 'text-slate-400 hover:text-white hover:bg-cyber-card'
+              ? 'bg-info text-white shadow-md light-pill-active'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card light-pill'
           }`}
         >
           <Shield className="w-4 h-4" />
@@ -80,7 +80,7 @@ export const Sandbox: React.FC = () => {
       </div>
 
       {/* Mode Body */}
-      <div className="mt-4">
+      <div className="mt-4 code-surface rounded-2xl border border-cyber-border p-2">
         {activeMode === 'corpportal' && <CorpPortalView />}
         {activeMode === 'terminal' && <SecurityTerminalView />}
         {activeMode === 'range' && <NetworkRangeView />}

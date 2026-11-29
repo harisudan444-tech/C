@@ -23,11 +23,19 @@ export interface AuthUser {
   createdAt?: string;
 }
 
+export interface ValidationIssue {
+  location?: string;
+  path: string;
+  message: string;
+}
+
 export interface AuthResponse {
   success: boolean;
   token?: string;
   user?: AuthUser;
   message: string;
+  traceId?: string | null;
+  issues?: ValidationIssue[];
 }
 
 export interface SyncResponse {
@@ -36,6 +44,43 @@ export interface SyncResponse {
   syncedAt?: string;
   source: 'remote-api' | 'offline-local';
   data?: unknown;
+  traceId?: string | null;
+  issues?: ValidationIssue[];
+}
+
+export interface TelemetryRouteMetric {
+  route: string;
+  count: number;
+  errors: number;
+  errorRate: number;
+  avgLatencyMs: number;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  traceId: string | null;
+  userId: string | null;
+  eventType: string;
+  route: string;
+  statusCode: number;
+  ipAddress: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AdminTelemetryResponse {
+  success: boolean;
+  message: string;
+  traceId?: string | null;
+  telemetry?: {
+    service: string;
+    totalRequests: number;
+    errorCount: number;
+    errorRate: number;
+    avgLatencyMs: number;
+    routes: TelemetryRouteMetric[];
+  };
+  auditLogs?: AuditLogEntry[];
 }
 
 const TOKEN_STORAGE_KEY = 'cybersim_auth_token';
@@ -145,6 +190,19 @@ export class CyberSimApiClient {
     }
   }
 
+  private extractTraceId(res: Response, data?: Record<string, any>): string | null {
+    return res.headers?.get?.('X-Trace-Id') || (data?.traceId ? String(data.traceId) : null);
+  }
+
+  private formatValidationMessage(data: Record<string, any>, fallback: string): string {
+    if (Array.isArray(data?.issues) && data.issues.length > 0) {
+      return data.issues
+        .map((i: ValidationIssue) => (i.path ? `${i.path}: ${i.message}` : i.message))
+        .join(' | ');
+    }
+    return data?.error || fallback;
+  }
+
   async register(
     email: string,
     username: string,
@@ -159,14 +217,21 @@ export class CyberSimApiClient {
         body: JSON.stringify({ email, username, password, role, cohort }),
       });
       const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
       if (!res.ok) {
-        return { success: false, message: data.error || `HTTP ${res.status}` };
+        return {
+          success: false,
+          message: this.formatValidationMessage(data, `HTTP ${res.status}`),
+          traceId,
+          issues: Array.isArray(data?.issues) ? data.issues : undefined,
+        };
       }
       this.setAuth(data.token, data.user);
       return {
         success: true,
         token: data.token,
         user: data.user,
+        traceId,
         message: 'Account registered and authenticated.',
       };
     } catch (err) {
@@ -185,14 +250,21 @@ export class CyberSimApiClient {
         body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
       if (!res.ok) {
-        return { success: false, message: data.error || `HTTP ${res.status}` };
+        return {
+          success: false,
+          message: this.formatValidationMessage(data, `HTTP ${res.status}`),
+          traceId,
+          issues: Array.isArray(data?.issues) ? data.issues : undefined,
+        };
       }
       this.setAuth(data.token, data.user);
       return {
         success: true,
         token: data.token,
         user: data.user,
+        traceId,
         message: 'Signed in successfully.',
       };
     } catch (err) {
@@ -365,17 +437,26 @@ export class CyberSimApiClient {
         body: JSON.stringify({ ...bundle, cohort }),
       });
 
+      const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
       if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        return {
+          success: false,
+          message: this.formatValidationMessage(data, `HTTP ${res.status}`),
+          source: 'remote-api',
+          syncedAt: new Date().toISOString(),
+          traceId,
+          issues: Array.isArray(data?.issues) ? data.issues : undefined,
+        };
       }
 
-      const data = await res.json();
       return {
         success: true,
         message: 'Assignment bundle published to classroom API.',
         source: 'remote-api',
         syncedAt: new Date().toISOString(),
         data: data.assignment,
+        traceId,
       };
     } catch {
       return {
@@ -567,6 +648,7 @@ export class CyberSimApiClient {
         source: 'remote-api',
         syncedAt: new Date().toISOString(),
         data: data.replay?.package ?? data.replay,
+        traceId: this.extractTraceId(res, data),
       };
     } catch {
       return {
@@ -577,6 +659,47 @@ export class CyberSimApiClient {
         source: 'offline-local',
         syncedAt: new Date().toISOString(),
         data: localReplay,
+      };
+    }
+  }
+
+  /**
+   * Fetches OpenTelemetry latency/error metrics and recent security audit logs (instructor/admin only).
+   */
+  async fetchAdminTelemetry(limit = 25): Promise<AdminTelemetryResponse> {
+    const token = this.getToken();
+    if (!token) {
+      return {
+        success: false,
+        message: 'Sign in as an instructor or admin to view live telemetry.',
+      };
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}/admin/telemetry?limit=${limit}`, {
+        method: 'GET',
+        headers: this.buildHeaders(true),
+      });
+      const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
+      if (!res.ok) {
+        return {
+          success: false,
+          message: this.formatValidationMessage(data, `HTTP ${res.status}`),
+          traceId,
+        };
+      }
+      return {
+        success: true,
+        message: 'Telemetry loaded.',
+        traceId,
+        telemetry: data.telemetry,
+        auditLogs: data.auditLogs,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        message: `Backend unreachable (${(err as Error).message}).`,
       };
     }
   }
