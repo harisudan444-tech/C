@@ -15,6 +15,8 @@ import {
   Sparkles,
   Activity,
   RefreshCw,
+  Cpu,
+  BarChart2,
 } from 'lucide-react';
 import { scenarioCatalog } from '@/scenarios/catalog';
 import {
@@ -24,10 +26,13 @@ import {
   generateAssignmentShareUrl,
 } from '@/utils/assignmentBundle';
 import { apiClient, AdminTelemetryResponse } from '@/services/apiClient';
+import { ScenarioStudioTab } from '@/components/instructor/ScenarioStudioTab';
+import { CohortAnalyticsTab } from '@/components/instructor/CohortAnalyticsTab';
 
 export const Instructor: React.FC = () => {
   const navigate = useNavigate();
   const scenarios = scenarioCatalog.filter((s) => s.id !== 'dummy-demo');
+  const [activeTab, setActiveTab] = useState<'curriculum' | 'studio' | 'analytics'>('curriculum');
 
   // Form states
   const [title, setTitle] = useState('Offensive & Defensive Security Lab Assignment');
@@ -184,7 +189,42 @@ export const Instructor: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setActiveTab('curriculum')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+              activeTab === 'curriculum'
+                ? 'bg-info text-white border-info light-pill-active'
+                : 'bg-cyber-card border-cyber-border text-slate-300 light-pill'
+            }`}
+          >
+            Curriculum Builder
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('studio')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+              activeTab === 'studio'
+                ? 'bg-info text-white border-info light-pill-active'
+                : 'bg-cyber-card border-cyber-border text-slate-300 light-pill'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            <span>Scenario Studio</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('analytics')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+              activeTab === 'analytics'
+                ? 'bg-info text-white border-info light-pill-active'
+                : 'bg-cyber-card border-cyber-border text-slate-300 light-pill'
+            }`}
+          >
+            <BarChart2 className="w-3.5 h-3.5" />
+            <span>Cohort Analytics</span>
+          </button>
           <button
             onClick={() => {
               const encoded = encodeAssignmentBundle(currentBundle);
@@ -197,6 +237,11 @@ export const Instructor: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {activeTab === 'studio' && <ScenarioStudioTab />}
+      {activeTab === 'analytics' && <CohortAnalyticsTab />}
+      {activeTab === 'curriculum' && (
+      <>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Left Column: Assignment Details & Share Card */}
@@ -513,6 +558,8 @@ export const Instructor: React.FC = () => {
           </div>
         )}
       </section>
+      </>
+      )}
     </div>
   );
 };

@@ -156,6 +156,23 @@ export const aiMentorSchema = z.object({
     .default([]),
 });
 
+export const customScenarioPostSchema = z.object({
+  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(255),
+  category: z.enum(['web', 'network', 'social', 'system', 'crypto']),
+  difficulty: z.enum(['beginner', 'intermediate', 'advanced']),
+  mitreId: z.string().trim().min(2).max(64),
+  cweId: z.string().trim().min(2).max(64),
+  description: z.string().trim().min(10).max(5000),
+  starterCode: z.string().min(5).max(30000),
+  solutionHint: z.string().trim().min(3).max(2000),
+  benignTests: z.array(z.string().trim().min(1).max(2000)).min(1).max(20),
+  adversarialTests: z.array(z.string().trim().min(1).max(2000)).min(1).max(20),
+});
+
+export const customScenarioIdParamsSchema = z.object({
+  id: z.string().trim().min(1).max(64),
+});
+
 export function validate(schemas = {}, onValidationError = null) {
   return (req, res, next) => {
     const issues = [];

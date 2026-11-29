@@ -106,6 +106,59 @@ export interface MentorResponse {
   traceId?: string | null;
 }
 
+export interface CustomScenarioRecord {
+  id: string;
+  title: string;
+  category: 'web' | 'network' | 'social' | 'system' | 'crypto';
+  difficulty: 'beginner' | 'intermediate' | 'advanced';
+  mitreId: string;
+  cweId: string;
+  description: string;
+  starterCode: string;
+  solutionHint: string;
+  benignTests: string[];
+  adversarialTests: string[];
+  createdBy?: string | null;
+  creatorName?: string | null;
+  createdAt: string;
+}
+
+export interface StudentGradebookRow {
+  id: string;
+  username: string;
+  email: string;
+  cohort: string;
+  completionRate: number;
+  completedCount: number;
+  wasmScore: number;
+  arenaWins: number;
+  arenaLosses: number;
+  weakestMitre: string;
+}
+
+export interface MitreHeatmapRow {
+  mitre: string;
+  category: string;
+  failureCount: number;
+  completionCount: number;
+}
+
+export interface InstructorAnalyticsResponse {
+  success: boolean;
+  message: string;
+  traceId?: string | null;
+  analytics?: {
+    summary: {
+      totalStudents: number;
+      avgCompletionRate: number;
+      avgWasmScore: number;
+      totalArenaMatches: number;
+    };
+    mitreHeatmap: MitreHeatmapRow[];
+    students: StudentGradebookRow[];
+  };
+}
+
 const TOKEN_STORAGE_KEY = 'cybersim_auth_token';
 const USER_STORAGE_KEY = 'cybersim_auth_user';
 const ASSIGNMENTS_STORAGE_KEY = 'cybersim_local_assignments';
@@ -791,6 +844,152 @@ export class CyberSimApiClient {
       } as MentorResponse;
     } catch {
       return this.buildLocalHeuristicMentor(payload);
+    }
+  }
+
+  async fetchCustomScenarios(): Promise<CustomScenarioRecord[]> {
+    const localKey = 'cybersim_custom_scenarios';
+    const localList = safeReadJson<CustomScenarioRecord[]>(localKey, []);
+    const token = this.getToken();
+    if (!token) return localList;
+
+    try {
+      const res = await fetch(`${this.baseUrl}/scenarios/custom`, {
+        method: 'GET',
+        headers: this.buildHeaders(true),
+      });
+      if (!res.ok) return localList;
+      const data = await res.json();
+      if (Array.isArray(data.scenarios)) {
+        safeWriteJson(localKey, data.scenarios);
+        return data.scenarios as CustomScenarioRecord[];
+      }
+      return localList;
+    } catch {
+      return localList;
+    }
+  }
+
+  async createCustomScenario(
+    input: Omit<CustomScenarioRecord, 'id' | 'createdAt' | 'createdBy' | 'creatorName'>
+  ): Promise<SyncResponse> {
+    const localKey = 'cybersim_custom_scenarios';
+    const token = this.getToken();
+    if (!token) {
+      const localRecord: CustomScenarioRecord = {
+        ...input,
+        id: `custom-${Date.now().toString(36)}`,
+        createdAt: new Date().toISOString(),
+      };
+      const existing = safeReadJson<CustomScenarioRecord[]>(localKey, []);
+      safeWriteJson(localKey, [localRecord, ...existing]);
+      return {
+        success: true,
+        source: 'offline-local',
+        message: 'Saved custom scenario locally (offline).',
+        data: localRecord,
+      };
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}/scenarios/custom`, {
+        method: 'POST',
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(input),
+      });
+      const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
+      if (!res.ok) {
+        return {
+          success: false,
+          source: 'remote-api',
+          message: this.formatValidationMessage(data, `HTTP ${res.status}`),
+          traceId,
+        };
+      }
+      return {
+        success: true,
+        source: 'remote-api',
+        message: 'Custom scenario published to CyberSim backend.',
+        data: data.scenario,
+        traceId,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        source: 'offline-local',
+        message: `Backend unreachable (${(err as Error).message}).`,
+      };
+    }
+  }
+
+  async deleteCustomScenario(id: string): Promise<SyncResponse> {
+    const localKey = 'cybersim_custom_scenarios';
+    const existing = safeReadJson<CustomScenarioRecord[]>(localKey, []);
+    safeWriteJson(
+      localKey,
+      existing.filter((s) => s.id !== id)
+    );
+
+    const token = this.getToken();
+    if (!token) {
+      return { success: true, source: 'offline-local', message: 'Deleted locally.' };
+    }
+
+    try {
+      const res = await fetch(`${this.baseUrl}/scenarios/custom/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: this.buildHeaders(true),
+      });
+      const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
+      if (!res.ok) {
+        return {
+          success: false,
+          source: 'remote-api',
+          message: data.error || `HTTP ${res.status}`,
+          traceId,
+        };
+      }
+      return { success: true, source: 'remote-api', message: 'Scenario deleted.', traceId };
+    } catch {
+      return { success: true, source: 'offline-local', message: 'Deleted locally.' };
+    }
+  }
+
+  async fetchInstructorAnalytics(): Promise<InstructorAnalyticsResponse> {
+    const token = this.getToken();
+    if (!token) {
+      return {
+        success: false,
+        message: 'Sign in as an instructor to view Cohort Mastery Analytics.',
+      };
+    }
+    try {
+      const res = await fetch(`${this.baseUrl}/instructor/analytics`, {
+        method: 'GET',
+        headers: this.buildHeaders(true),
+      });
+      const data = await res.json();
+      const traceId = this.extractTraceId(res, data);
+      if (!res.ok) {
+        return {
+          success: false,
+          message: data.error || `HTTP ${res.status}`,
+          traceId,
+        };
+      }
+      return {
+        success: true,
+        message: 'Analytics loaded.',
+        analytics: data.analytics,
+        traceId,
+      };
+    } catch (err) {
+      return {
+        success: false,
+        message: `Backend unreachable (${(err as Error).message}).`,
+      };
     }
   }
 }

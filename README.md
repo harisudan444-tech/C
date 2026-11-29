@@ -145,7 +145,7 @@ npm test
 
 ## Docker Compose Deployment
 
-Deploy the full stack (hardened Node.js backend + Nginx-served React frontend + persistent SQLite volume) in one command:
+Deploy the full stack (hardened Node.js REST + WebSocket backend and Nginx-served React/Wasm frontend with persistent SQLite volume `cybersim_data`) in one command:
 
 ```powershell
 # Set a strong JWT secret (>= 32 chars)
@@ -153,7 +153,7 @@ $env:JWT_SECRET = "replace-with-a-long-random-32-plus-char-secret"
 docker compose up --build
 ```
 
-- **Frontend:** `http://localhost:5173`
-- **Backend API:** `http://localhost:8000/api/health`
+- **Frontend (Nginx + Wasm + API/WS Proxy):** `http://localhost:8080`
+- **Backend API & WebSocket Arena:** `http://localhost:8000/api/health`
 
 Continuous integration runs automatically on `push` and `pull_request` via [.github/workflows/ci.yml](.github/workflows/ci.yml).

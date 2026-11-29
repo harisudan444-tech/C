@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.venv
+**/.venv
+dist
+**/dist
+.git
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+.env
+**/.env
+*.zip

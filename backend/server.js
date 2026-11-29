@@ -19,6 +19,8 @@ import {
   assignmentCompleteSchema,
   assignmentIdParamsSchema,
   assignmentPostSchema,
+  customScenarioIdParamsSchema,
+  customScenarioPostSchema,
   loginSchema,
   progressPutSchema,
   progressSyncSchema,
@@ -119,6 +121,23 @@ function initDatabase(dbPath) {
       metadata_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS custom_scenarios (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      category TEXT NOT NULL,
+      difficulty TEXT NOT NULL,
+      mitre_id TEXT NOT NULL,
+      cwe_id TEXT NOT NULL,
+      description TEXT NOT NULL,
+      starter_code TEXT NOT NULL,
+      solution_hint TEXT NOT NULL,
+      benign_tests_json TEXT NOT NULL DEFAULT '[]',
+      adversarial_tests_json TEXT NOT NULL DEFAULT '[]',
+      created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+      creator_name TEXT,
+      created_at TEXT NOT NULL
+    );
   `);
   return db;
 }
@@ -198,6 +217,25 @@ function formatAuditLog(row) {
     statusCode: row.status_code,
     ipAddress: row.ip_address ?? null,
     metadata: JSON.parse(row.metadata_json || '{}'),
+    createdAt: row.created_at,
+  };
+}
+
+function formatCustomScenario(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    category: row.category,
+    difficulty: row.difficulty,
+    mitreId: row.mitre_id,
+    cweId: row.cwe_id,
+    description: row.description,
+    starterCode: row.starter_code,
+    solutionHint: row.solution_hint,
+    benignTests: JSON.parse(row.benign_tests_json || '[]'),
+    adversarialTests: JSON.parse(row.adversarial_tests_json || '[]'),
+    createdBy: row.created_by ?? null,
+    creatorName: row.creator_name ?? null,
     createdAt: row.created_at,
   };
 }
@@ -804,6 +842,213 @@ export function createApp(options = {}) {
       return res.json({ ...result, traceId: req.traceId || null });
     }
   );
+
+  // Custom Scenarios Studio (Sprint 6)
+  app.get('/api/scenarios/custom', requireAuth, (req, res) => {
+    const rows = db
+      .prepare('SELECT * FROM custom_scenarios ORDER BY created_at DESC')
+      .all();
+    res.json({
+      scenarios: rows.map(formatCustomScenario),
+      traceId: req.traceId || null,
+    });
+  });
+
+  app.post(
+    '/api/scenarios/custom',
+    requireAuth,
+    validateWithAudit({ body: customScenarioPostSchema }),
+    (req, res) => {
+      const body = req.validatedBody;
+      const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
+      const now = new Date().toISOString();
+
+      db.prepare(
+        `INSERT INTO custom_scenarios (
+          id, title, category, difficulty, mitre_id, cwe_id, description,
+          starter_code, solution_hint, benign_tests_json, adversarial_tests_json,
+          created_by, creator_name, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        id,
+        body.title,
+        body.category,
+        body.difficulty,
+        body.mitreId,
+        body.cweId,
+        body.description,
+        body.starterCode,
+        body.solutionHint,
+        JSON.stringify(body.benignTests),
+        JSON.stringify(body.adversarialTests),
+        req.user.id,
+        req.user.username,
+        now
+      );
+
+      logAuditEvent({
+        req,
+        userId: req.user.id,
+        eventType: 'CUSTOM_SCENARIO_CREATED',
+        statusCode: 201,
+        metadata: { scenarioId: id, title: body.title, mitreId: body.mitreId },
+      });
+
+      const saved = db.prepare('SELECT * FROM custom_scenarios WHERE id = ?').get(id);
+      return res
+        .status(201)
+        .json({ scenario: formatCustomScenario(saved), traceId: req.traceId || null });
+    }
+  );
+
+  app.delete(
+    '/api/scenarios/custom/:id',
+    requireAuth,
+    validateWithAudit({ params: customScenarioIdParamsSchema }),
+    (req, res) => {
+      const existing = db
+        .prepare('SELECT * FROM custom_scenarios WHERE id = ?')
+        .get(req.validatedParams.id);
+      if (!existing) {
+        return res
+          .status(404)
+          .json({ error: 'Custom scenario not found', traceId: req.traceId || null });
+      }
+
+      const isCreator = existing.created_by === req.user.id;
+      const isInstructor = req.user.role === 'instructor' || req.user.role === 'admin';
+      if (!isCreator && !isInstructor) {
+        logAuditEvent({
+          req,
+          userId: req.user.id,
+          eventType: 'RBAC_FORBIDDEN',
+          statusCode: 403,
+          metadata: { resource: 'custom_scenarios', id: existing.id },
+        });
+        return res
+          .status(403)
+          .json({ error: 'Forbidden: only creator or instructor can delete', traceId: req.traceId || null });
+      }
+
+      db.prepare('DELETE FROM custom_scenarios WHERE id = ?').run(existing.id);
+      return res.json({ deleted: true, id: existing.id, traceId: req.traceId || null });
+    }
+  );
+
+  // Cohort Mastery Analytics & Gradebook (Sprint 6)
+  app.get('/api/instructor/analytics', requireRoles('instructor', 'admin'), (req, res) => {
+    const studentUsers = db
+      .prepare("SELECT * FROM users WHERE role = 'student' ORDER BY username ASC")
+      .all();
+    const progressRows = db.prepare('SELECT * FROM user_progress').all();
+    const replayRows = db.prepare('SELECT * FROM replays').all();
+    const auditRows = db
+      .prepare("SELECT * FROM audit_logs WHERE event_type IN ('ARENA_MATCH_END', 'VALIDATION_REJECTED')")
+      .all();
+
+    const progressByUser = new Map(progressRows.map((p) => [p.user_id, p]));
+    const totalLabsBaseline = 24;
+
+    const mitreMap = new Map([
+      ['T1190', { mitre: 'T1190 (Initial Access / SQLi)', category: 'web', failureCount: 0, completionCount: 0 }],
+      ['T1059', { mitre: 'T1059 (Execution / XSS & Cmd)', category: 'web', failureCount: 0, completionCount: 0 }],
+      ['T1557', { mitre: 'T1557 (MitM / ARP & DNS)', category: 'network', failureCount: 0, completionCount: 0 }],
+      ['T1110', { mitre: 'T1110 (Brute Force / Crypto)', category: 'crypto', failureCount: 0, completionCount: 0 }],
+      ['T1068', { mitre: 'T1068 (Privilege Escalation)', category: 'system', failureCount: 0, completionCount: 0 }],
+    ]);
+
+    const students = studentUsers.map((u) => {
+      const p = progressByUser.get(u.id);
+      const attacks = p ? JSON.parse(p.completed_attacks || '[]') : [];
+      const defenses = p ? JSON.parse(p.completed_defenses || '[]') : [];
+      const patches = p ? JSON.parse(p.completed_patches || '[]') : [];
+      const completedBoth = attacks.filter((id) => defenses.includes(id)).length;
+      const completionRate = Math.min(100, Math.round((completedBoth / totalLabsBaseline) * 100));
+      const wasmScore = Math.min(100, patches.length * 25);
+
+      const userReplays = replayRows.filter((r) => r.user_id === u.id);
+      let arenaWins = 0;
+      let arenaLosses = 0;
+      for (const r of userReplays) {
+        try {
+          const pkg = JSON.parse(r.package_json);
+          if (pkg.simulationResult?.winner) {
+            if (pkg.simulationResult.success) arenaWins += 1;
+            else arenaLosses += 1;
+          }
+        } catch {
+          // Ignore malformed replay
+        }
+      }
+
+      // Track MITRE strengths/gaps
+      const hasWeb = defenses.includes('sqli') || defenses.includes('xss');
+      const hasNet = defenses.includes('arp-spoofing') || defenses.includes('syn-flood');
+      const hasCrypto = defenses.includes('password-cracking') || defenses.includes('padding-oracle');
+      const hasSys = defenses.includes('buffer-overflow') || defenses.includes('privilege-escalation');
+
+      if (hasWeb) mitreMap.get('T1190').completionCount += 1;
+      else mitreMap.get('T1190').failureCount += 1;
+
+      if (defenses.includes('xss') || defenses.includes('command-injection')) mitreMap.get('T1059').completionCount += 1;
+      else mitreMap.get('T1059').failureCount += 1;
+
+      if (hasNet) mitreMap.get('T1557').completionCount += 1;
+      else mitreMap.get('T1557').failureCount += 1;
+
+      if (hasCrypto) mitreMap.get('T1110').completionCount += 1;
+      else mitreMap.get('T1110').failureCount += 1;
+
+      if (hasSys) mitreMap.get('T1068').completionCount += 1;
+      else mitreMap.get('T1068').failureCount += 1;
+
+      const weakestMitre = !hasWeb
+        ? 'T1190'
+        : !hasNet
+        ? 'T1557'
+        : !hasCrypto
+        ? 'T1110'
+        : !hasSys
+        ? 'T1068'
+        : 'None';
+
+      return {
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        cohort: u.cohort ?? 'Unassigned',
+        completionRate,
+        completedCount: completedBoth,
+        wasmScore,
+        arenaWins,
+        arenaLosses,
+        weakestMitre,
+      };
+    });
+
+    const totalStudents = students.length;
+    const avgCompletionRate = totalStudents
+      ? Math.round(students.reduce((acc, s) => acc + s.completionRate, 0) / totalStudents)
+      : 0;
+    const avgWasmScore = totalStudents
+      ? Math.round(students.reduce((acc, s) => acc + s.wasmScore, 0) / totalStudents)
+      : 0;
+    const totalArenaMatches = auditRows.filter((a) => a.event_type === 'ARENA_MATCH_END').length;
+
+    res.json({
+      analytics: {
+        summary: {
+          totalStudents,
+          avgCompletionRate,
+          avgWasmScore,
+          totalArenaMatches,
+        },
+        mitreHeatmap: Array.from(mitreMap.values()),
+        students,
+      },
+      traceId: req.traceId || null,
+    });
+  });
 
   // Admin & Instructor Telemetry / Audit Feed
   app.get('/api/admin/telemetry', requireRoles('instructor', 'admin'), (req, res) => {

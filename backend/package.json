@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test tests/api.test.js tests/sprint2.security.test.js tests/sprint3.ai.test.js tests/sprint4.arena.test.js"
+    "test": "node --test tests/api.test.js tests/sprint2.security.test.js tests/sprint3.ai.test.js tests/sprint4.arena.test.js tests/sprint6.studio.test.js"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",

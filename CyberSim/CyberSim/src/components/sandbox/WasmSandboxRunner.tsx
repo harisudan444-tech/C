@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import {
   Cpu,
@@ -13,18 +14,25 @@ import {
 } from 'lucide-react';
 import {
   runHarnessInWasm,
-  WasmHarnessId,
   WasmHarnessResult,
   wasmHarnessScenarios,
 } from '@/sandbox/harnessScenarios';
 import { wasmEngine } from '@/sandbox/wasmEngine';
 import { useProgressStore } from '@/store/useProgressStore';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
+import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 
 export const WasmSandboxRunner: React.FC = () => {
-  const [selectedId, setSelectedId] = useState<WasmHarnessId>('sqli-verifier');
-  const activeScenario =
-    wasmHarnessScenarios.find((s) => s.id === selectedId) || wasmHarnessScenarios[0];
+  const [searchParams] = useSearchParams();
+  const customIdParam = searchParams.get('custom');
+  const [selectedId, setSelectedId] = useState<string>(customIdParam || 'sqli-verifier');
+  const [customScenarios, setCustomScenarios] = useState<CustomScenarioRecord[]>([]);
+
+  const builtInScenario =
+    wasmHarnessScenarios.find((s) => s.id === selectedId) || null;
+  const customScenario =
+    customScenarios.find((s) => s.id === selectedId) || null;
+  const activeScenario = builtInScenario || wasmHarnessScenarios[0];
 
   const [code, setCode] = useState(activeScenario.vulnerableCode);
   const [running, setRunning] = useState(false);
@@ -33,20 +41,78 @@ export const WasmSandboxRunner: React.FC = () => {
 
   const { completedPatches, markPatchCompleted } = useProgressStore();
 
-  const handleSelectScenario = (id: WasmHarnessId) => {
-    const found = wasmHarnessScenarios.find((s) => s.id === id) || wasmHarnessScenarios[0];
+  useEffect(() => {
+    void apiClient.fetchCustomScenarios().then((list) => {
+      setCustomScenarios(list);
+      if (customIdParam) {
+        const match = list.find((s) => s.id === customIdParam);
+        if (match) {
+          setSelectedId(match.id);
+          setCode(match.starterCode);
+        }
+      }
+    });
+  }, [customIdParam]);
+
+  const handleSelectScenario = (id: string) => {
     setSelectedId(id);
-    setCode(found.vulnerableCode);
     setResult(null);
+    const builtIn = wasmHarnessScenarios.find((s) => s.id === id);
+    if (builtIn) {
+      setCode(builtIn.vulnerableCode);
+      return;
+    }
+    const cust = customScenarios.find((s) => s.id === id);
+    if (cust) {
+      setCode(cust.starterCode);
+    }
   };
 
   const handleRunWasm = async () => {
     setRunning(true);
-    const res = await runHarnessInWasm(selectedId, code);
+    if (customScenario) {
+      const runner = `
+${code}
+const __results = [];
+${customScenario.benignTests
+  .map(
+    (expr, i) =>
+      `try { __results.push({ name: 'Benign #${i + 1}', kind: 'benign', passed: Boolean(${expr}), detail: ${JSON.stringify(expr)} }); } catch (e) { __results.push({ name: 'Benign #${i + 1}', kind: 'benign', passed: false, detail: e.message }); }`
+  )
+  .join('\n')}
+${customScenario.adversarialTests
+  .map(
+    (expr, i) =>
+      `try { __results.push({ name: 'Adversarial #${i + 1}', kind: 'adversarial', passed: Boolean(${expr}), detail: ${JSON.stringify(expr)} }); } catch (e) { __results.push({ name: 'Adversarial #${i + 1}', kind: 'adversarial', passed: false, detail: e.message }); }`
+  )
+  .join('\n')}
+JSON.stringify(__results);
+`;
+      const execution = await wasmEngine.execute(runner, { timeoutMs: 1500 });
+      let assertions: WasmHarnessResult['assertions'] = [];
+      if (!execution.crashed && typeof execution.returnValue === 'string') {
+        try {
+          assertions = JSON.parse(execution.returnValue);
+        } catch {
+          assertions = [];
+        }
+      }
+      const passed =
+        !execution.crashed &&
+        !execution.timedOut &&
+        assertions.length > 0 &&
+        assertions.every((a) => a.passed);
+      setResult({ harnessId: 'sqli-verifier', passed, assertions, execution });
+      setRunning(false);
+      if (passed) markPatchCompleted(customScenario.id);
+      return;
+    }
+
+    const res = await runHarnessInWasm(activeScenario.id, code);
     setResult(res);
     setRunning(false);
     if (res.passed) {
-      markPatchCompleted(selectedId);
+      markPatchCompleted(activeScenario.id);
     }
   };
 
@@ -56,6 +122,11 @@ export const WasmSandboxRunner: React.FC = () => {
     setResult(null);
   };
 
+  const displayTitle = customScenario ? customScenario.title : activeScenario.title;
+  const displayDesc = customScenario ? customScenario.description : activeScenario.description;
+  const displayMitre = customScenario ? customScenario.mitreId : activeScenario.mitre;
+  const displayCwe = customScenario ? customScenario.cweId : activeScenario.cwe;
+
   return (
     <div className="space-y-4">
       <AICopilotDrawer
@@ -63,10 +134,10 @@ export const WasmSandboxRunner: React.FC = () => {
         onClose={() => setCopilotOpen(false)}
         context={{
           mode: 'patch',
-          scenarioId: activeScenario.id,
-          scenarioTitle: activeScenario.title,
-          mitreId: activeScenario.mitre,
-          cweId: activeScenario.cwe,
+          scenarioId: selectedId,
+          scenarioTitle: displayTitle,
+          mitreId: displayMitre,
+          cweId: displayCwe,
           userCode: code,
           userInput: result?.execution.stderr.join('\n') || undefined,
           simulationResult: result
@@ -145,30 +216,64 @@ export const WasmSandboxRunner: React.FC = () => {
             </button>
           );
         })}
+
+        {customScenarios.map((cs) => {
+          const isSelected = cs.id === selectedId;
+          const isDone = completedPatches.includes(cs.id);
+          return (
+            <button
+              key={cs.id}
+              type="button"
+              onClick={() => handleSelectScenario(cs.id)}
+              className={`p-3 rounded-xl border text-left transition-all flex items-start justify-between gap-2 ${
+                isSelected
+                  ? 'bg-info/15 border-info text-white light-pill-active'
+                  : 'bg-cyber-panel border-cyber-border text-slate-300 hover:border-info/50 light-pill'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[9px] font-mono font-bold px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 border border-amber-400/30 shrink-0">
+                    CUSTOM LAB
+                  </span>
+                  <span className="text-xs font-bold truncate">{cs.title}</span>
+                </div>
+                <div className="text-[10px] font-mono opacity-80 mt-0.5">
+                  {cs.cweId} • {cs.mitreId}
+                </div>
+              </div>
+              {isDone && <CheckCircle2 className="w-4 h-4 text-defender shrink-0" />}
+            </button>
+          );
+        })}
       </div>
 
       {/* Main Split: Monaco Code Editor & Assertion/Syscall Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-7 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="text-xs text-slate-300">{activeScenario.description}</p>
+            <p className="text-xs text-slate-300">{displayDesc}</p>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setCode(activeScenario.vulnerableCode)}
+                onClick={() =>
+                  setCode(customScenario ? customScenario.starterCode : activeScenario.vulnerableCode)
+                }
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyber-card border border-cyber-border text-[11px] text-slate-300 hover:text-white light-btn-secondary"
               >
                 <RotateCcw className="w-3 h-3" />
                 <span>Reset</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setCode(activeScenario.referenceFixedCode)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyber-card border border-cyber-border text-[11px] text-defender hover:border-defender light-btn-secondary"
-              >
-                <ShieldCheck className="w-3 h-3" />
-                <span>Load Reference Fix</span>
-              </button>
+              {!customScenario && (
+                <button
+                  type="button"
+                  onClick={() => setCode(activeScenario.referenceFixedCode)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyber-card border border-cyber-border text-[11px] text-defender hover:border-defender light-btn-secondary"
+                >
+                  <ShieldCheck className="w-3 h-3" />
+                  <span>Load Reference Fix</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleRunWasm}
@@ -226,7 +331,6 @@ export const WasmSandboxRunner: React.FC = () => {
 
           {result && (
             <div className="space-y-3">
-              {/* Assertions */}
               <div className="space-y-1.5">
                 {result.assertions.map((a, idx) => (
                   <div
@@ -255,14 +359,12 @@ export const WasmSandboxRunner: React.FC = () => {
                 ))}
               </div>
 
-              {/* stderr */}
               {result.execution.stderr.length > 0 && (
                 <div className="p-2.5 rounded-lg bg-attacker/10 border border-attacker/30 text-[11px] font-mono text-red-300">
                   {result.execution.stderr.join('\n')}
                 </div>
               )}
 
-              {/* Syscall Trace */}
               <div className="rounded-lg border border-cyber-border overflow-hidden">
                 <div className="px-2.5 py-1.5 bg-cyber-card border-b border-cyber-border text-[10px] font-mono font-bold text-slate-300 light-subpanel">
                   Virtual Syscall Trace ({result.execution.syscallTrace.length})

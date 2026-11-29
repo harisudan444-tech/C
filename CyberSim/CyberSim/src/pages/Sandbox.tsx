@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Globe,
   Terminal,
@@ -19,8 +20,14 @@ import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 type SandboxMode = 'corpportal' | 'terminal' | 'range' | 'wasm';
 
 export const Sandbox: React.FC = () => {
-  const [activeMode, setActiveMode] = useState<SandboxMode>('corpportal');
+  const [searchParams] = useSearchParams();
+  const customParam = searchParams.get('custom');
+  const [activeMode, setActiveMode] = useState<SandboxMode>(customParam ? 'wasm' : 'corpportal');
   const [copilotOpen, setCopilotOpen] = useState(false);
+
+  useEffect(() => {
+    if (customParam) setActiveMode('wasm');
+  }, [customParam]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 w-full space-y-6 select-text">

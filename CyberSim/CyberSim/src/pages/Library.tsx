@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   Search,
@@ -24,6 +24,7 @@ import { CategoryType, DifficultyType } from '@/engine/types';
 import { useProgressStore } from '@/store/useProgressStore';
 import { useUIStore } from '@/store/useUIStore';
 import { decodeAssignmentBundle, AssignmentBundle } from '@/utils/assignmentBundle';
+import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 
 export const Library: React.FC = () => {
   const location = useLocation();
@@ -40,6 +41,11 @@ export const Library: React.FC = () => {
   const [selectedDifficulty, setSelectedDifficulty] = useState<string>('all');
   const [selectedOwasp, setSelectedOwasp] = useState<string>('all');
   const [showOnlyAssigned, setShowOnlyAssigned] = useState<boolean>(true);
+  const [customScenarios, setCustomScenarios] = useState<CustomScenarioRecord[]>([]);
+
+  useEffect(() => {
+    void apiClient.fetchCustomScenarios().then(setCustomScenarios);
+  }, []);
 
   const { isCompleted } = useProgressStore();
   const reducedMotion = useUIStore((s) => s.reducedMotion);
@@ -561,6 +567,53 @@ export const Library: React.FC = () => {
             );
           })}
         </div>
+
+        {customScenarios.length > 0 && (
+          <div className="mt-8 space-y-3">
+            <h2 className="text-sm font-bold text-white uppercase tracking-wider flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-amber-300" />
+              <span>Instructor Custom Cyber Range Labs ({customScenarios.length})</span>
+            </h2>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {customScenarios.map((cs) => (
+                <div
+                  key={cs.id}
+                  className="bg-cyber-panel border border-cyber-border rounded-xl p-5 flex flex-col justify-between hud-card-hover light-lab-card"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-mono font-bold uppercase px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300">
+                        CUSTOM LAB
+                      </span>
+                      <span className="text-[10px] font-mono text-info uppercase">
+                        {cs.category} • {cs.difficulty}
+                      </span>
+                    </div>
+                    <h3 className="text-base font-bold text-white">{cs.title}</h3>
+                    <p className="text-xs text-slate-300 line-clamp-2">{cs.description}</p>
+                    <div className="flex gap-1.5 text-[10px] font-mono text-slate-400">
+                      <span data-tag-pill="true" className="px-2 py-0.5 rounded border border-cyber-border">
+                        {cs.mitreId}
+                      </span>
+                      <span data-tag-pill="true" className="px-2 py-0.5 rounded border border-cyber-border">
+                        {cs.cweId}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="pt-4 mt-4 border-t border-cyber-border/70 flex justify-end">
+                    <Link
+                      to={`/sandbox?custom=${encodeURIComponent(cs.id)}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info text-white text-xs font-semibold light-launch-btn"
+                    >
+                      <span>Launch Custom Lab</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
