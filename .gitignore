@@ -1,0 +1,16 @@
+**/node_modules/
+**/.venv/
+**/venv/
+**/dist/
+**/build/
+**/__pycache__/
+*.zip
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.pyc
+.env
+.env.*
+!.env.example
+cybersim-full-context.md

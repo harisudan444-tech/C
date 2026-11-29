@@ -1,0 +1,90 @@
+import React, { useState } from 'react';
+import {
+  Globe,
+  Terminal,
+  Shield,
+  Layers,
+  Sparkles,
+  Info,
+  Lock,
+} from 'lucide-react';
+import { CorpPortalView } from '@/components/sandbox/CorpPortalView';
+import { SecurityTerminalView } from '@/components/sandbox/SecurityTerminalView';
+import { NetworkRangeView } from '@/components/sandbox/NetworkRangeView';
+
+type SandboxMode = 'corpportal' | 'terminal' | 'range';
+
+export const Sandbox: React.FC = () => {
+  const [activeMode, setActiveMode] = useState<SandboxMode>('corpportal');
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 w-full space-y-6 select-text">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-cyber-border">
+        <div>
+          <div className="flex items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider text-info mb-1">
+            <Sparkles className="w-4 h-4 text-info" />
+            <span>Open Security Practice Ground</span>
+          </div>
+          <h1 className="text-2xl md:text-3xl font-bold text-white tracking-tight">
+            Open Practice Sandbox
+          </h1>
+          <p className="text-xs text-slate-400 mt-1 max-w-3xl leading-relaxed">
+            Free-form cybersecurity testing range. Craft custom exploit payloads, toggle live application security middleware, run dual Red/Blue CLI terminals, or construct custom network topologies with firewall ACLs.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 self-start sm:self-auto font-mono text-[11px] text-defender bg-defender/10 px-3 py-1.5 rounded-full border border-defender/30">
+          <span className="w-1.5 h-1.5 rounded-full bg-defender animate-pulse" />
+          <span>Unconstrained Local Sandbox</span>
+        </div>
+      </div>
+
+      {/* Mode Switcher Tabs */}
+      <div className="flex flex-wrap items-center gap-2 bg-cyber-panel/80 p-1.5 rounded-xl border border-cyber-border font-sans text-xs">
+        <button
+          onClick={() => setActiveMode('corpportal')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
+            activeMode === 'corpportal'
+              ? 'bg-info text-white shadow-md'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card'
+          }`}
+        >
+          <Globe className="w-4 h-4" />
+          <span>1. Web App Pentest ("CorpPortal" + Live SQLite)</span>
+        </button>
+
+        <button
+          onClick={() => setActiveMode('terminal')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
+            activeMode === 'terminal'
+              ? 'bg-info text-white shadow-md'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card'
+          }`}
+        >
+          <Terminal className="w-4 h-4" />
+          <span>2. Dual Red / Blue CLI Terminal (attacker & defender)</span>
+        </button>
+
+        <button
+          onClick={() => setActiveMode('range')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
+            activeMode === 'range'
+              ? 'bg-info text-white shadow-md'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card'
+          }`}
+        >
+          <Shield className="w-4 h-4" />
+          <span>3. Free-Build Network Cyber Range (ACL Rules)</span>
+        </button>
+      </div>
+
+      {/* Mode Body */}
+      <div className="mt-4">
+        {activeMode === 'corpportal' && <CorpPortalView />}
+        {activeMode === 'terminal' && <SecurityTerminalView />}
+        {activeMode === 'range' && <NetworkRangeView />}
+      </div>
+    </div>
+  );
+};

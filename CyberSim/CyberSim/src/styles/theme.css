@@ -1,0 +1,78 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --color-canvas: #0b0f17;
+    --color-panel: #131924;
+    --color-card: #161e2e;
+    --color-border: #232d3f;
+    --color-attacker: #ef4444;
+    --color-defender: #10b981;
+    --color-suspicious: #f59e0b;
+    --color-info: #0ea5e9;
+  }
+
+  body {
+    background-color: #0b0f17;
+    background-image: 
+      radial-gradient(circle at 50% 10%, rgba(14, 165, 233, 0.05) 0%, transparent 60%),
+      linear-gradient(rgba(35, 45, 63, 0.22) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(35, 45, 63, 0.22) 1px, transparent 1px);
+    background-size: 100% 100%, 32px 32px, 32px 32px;
+    color: #f8fafc;
+    overflow-x: hidden;
+  }
+
+  /* Custom dark scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0b0f17;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #232d3f;
+    border-radius: 4px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+}
+
+@keyframes pulse-red {
+  0%, 100% {
+    box-shadow: 0 0 8px rgba(239, 68, 68, 0.4);
+    border-color: #ef4444;
+  }
+  50% {
+    box-shadow: 0 0 20px rgba(239, 68, 68, 0.8);
+    border-color: #f87171;
+  }
+}
+
+.pulse-attacker {
+  animation: pulse-red 2s infinite ease-in-out;
+}
+
+.terminal-glow {
+  box-shadow: 0 0 15px rgba(14, 165, 233, 0.25);
+}
+
+/* Accessibility: Reduced Motion Support (PROJECT_SPEC Section 8.4) */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+html.reduced-motion *, html.reduced-motion ::before, html.reduced-motion ::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
