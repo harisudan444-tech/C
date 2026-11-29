@@ -8,13 +8,15 @@ import {
   Info,
   Lock,
   Bot,
+  Cpu,
 } from 'lucide-react';
 import { CorpPortalView } from '@/components/sandbox/CorpPortalView';
 import { SecurityTerminalView } from '@/components/sandbox/SecurityTerminalView';
 import { NetworkRangeView } from '@/components/sandbox/NetworkRangeView';
+import { WasmSandboxRunner } from '@/components/sandbox/WasmSandboxRunner';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 
-type SandboxMode = 'corpportal' | 'terminal' | 'range';
+type SandboxMode = 'corpportal' | 'terminal' | 'range' | 'wasm';
 
 export const Sandbox: React.FC = () => {
   const [activeMode, setActiveMode] = useState<SandboxMode>('corpportal');
@@ -105,6 +107,18 @@ export const Sandbox: React.FC = () => {
           <Shield className="w-4 h-4" />
           <span>3. Free-Build Network Cyber Range (ACL Rules)</span>
         </button>
+
+        <button
+          onClick={() => setActiveMode('wasm')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
+            activeMode === 'wasm'
+              ? 'bg-info text-white shadow-md light-pill-active'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card light-pill'
+          }`}
+        >
+          <Cpu className="w-4 h-4" />
+          <span>4. QuickJS Wasm Exploit &amp; Patch VM</span>
+        </button>
       </div>
 
       {/* Mode Body */}
@@ -112,6 +126,7 @@ export const Sandbox: React.FC = () => {
         {activeMode === 'corpportal' && <CorpPortalView />}
         {activeMode === 'terminal' && <SecurityTerminalView />}
         {activeMode === 'range' && <NetworkRangeView />}
+        {activeMode === 'wasm' && <WasmSandboxRunner />}
       </div>
     </div>
   );

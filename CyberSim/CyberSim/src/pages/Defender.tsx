@@ -20,9 +20,11 @@ import {
   Lightbulb,
   Bot,
   Swords,
+  Cpu,
 } from 'lucide-react';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 import { LiveArena } from '@/components/LiveArena';
+import { WasmSandboxRunner } from '@/components/sandbox/WasmSandboxRunner';
 import {
   patchChallenges,
   validateSqlPatch,
@@ -35,7 +37,7 @@ import { irScenarios, IRScenario } from '@/data/irScenarioData';
 import { useProgressStore } from '@/store/useProgressStore';
 
 export const Defender: React.FC = () => {
-  const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir' | 'arena'>('patch');
+  const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir' | 'arena' | 'wasm'>('patch');
   const [copilotOpen, setCopilotOpen] = useState(false);
 
   // Module 1: Patch State
@@ -245,12 +247,27 @@ export const Defender: React.FC = () => {
             <Swords className="w-3.5 h-3.5" />
             <span>Live Multiplayer Arena</span>
           </button>
+
+          <button
+            onClick={() => setActiveModule('wasm')}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+              activeModule === 'wasm'
+                ? 'bg-info text-white font-bold shadow-sm light-pill-active'
+                : 'text-slate-400 hover:text-white light-pill'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            <span>Wasm Sandbox Verifier</span>
+          </button>
           </div>
         </div>
       </div>
 
       {/* MODULE 4: LIVE MULTIPLAYER ARENA */}
       {activeModule === 'arena' && <LiveArena />}
+
+      {/* MODULE 5: QUICKJS WASM EXPLOIT & PATCH VERIFIER */}
+      {activeModule === 'wasm' && <WasmSandboxRunner />}
 
       {/* MODULE 1: PATCH-THE-CODE CHALLENGES */}
       {activeModule === 'patch' && (
