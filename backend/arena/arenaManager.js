@@ -21,20 +21,32 @@ export const ARENA_SCENARIOS = {
   },
 };
 
+export const NODE_ORDER = ['edge-waf', 'auth-gateway', 'app-cluster', 'core-vault'];
+
+const NODE_LABELS = {
+  'edge-waf': 'Edge WAF',
+  'auth-gateway': 'Auth Gateway',
+  'app-cluster': 'App Cluster',
+  'core-vault': 'Core Vault',
+};
+
 const RED_ACTIONS = {
-  recon_scan: { label: 'Recon Scan', cost: 15, damage: 6, points: 12, mitre: 'T1046', counteredBy: 'enable_rate_limit' },
-  craft_exploit: { label: 'Craft Exploit Payload', cost: 30, damage: 18, points: 25, mitre: 'T1190', counteredBy: 'deploy_waf' },
-  escalate_privileges: { label: 'Escalate Privileges', cost: 40, damage: 24, points: 35, mitre: 'T1068', counteredBy: 'patch_endpoint' },
-  exfiltrate_data: { label: 'Exfiltrate Data', cost: 50, damage: 30, points: 50, mitre: 'T1041', counteredBy: 'block_ip' },
+  recon_scan: { label: 'Recon Scan', cost: 15, damage: 6, points: 12, mitre: 'T1046', phase: 'Discovery', cve: 'CVE-2024-1046', counteredBy: 'enable_rate_limit' },
+  craft_exploit: { label: 'Craft Exploit Payload', cost: 30, damage: 18, points: 25, mitre: 'T1190', phase: 'Initial Access', cve: 'CVE-2024-8901', counteredBy: 'deploy_waf' },
+  escalate_privileges: { label: 'Escalate Privileges', cost: 40, damage: 24, points: 35, mitre: 'T1068', phase: 'Privilege Escalation', cve: 'CVE-2024-3068', counteredBy: 'patch_endpoint' },
+  exfiltrate_data: { label: 'Exfiltrate Data', cost: 50, damage: 30, points: 50, mitre: 'T1041', phase: 'Exfiltration', cve: 'CVE-2024-4041', counteredBy: 'block_ip' },
 };
 
 const BLUE_ACTIONS = {
-  deploy_waf: { label: 'Deploy WAF Rule', cost: 25, points: 20, heal: 0, mitigation: 'deploy_waf' },
-  enable_rate_limit: { label: 'Enable Rate-Limiter', cost: 20, points: 15, heal: 0, mitigation: 'enable_rate_limit' },
-  block_ip: { label: 'Block Attacker IP', cost: 30, points: 25, heal: 0, mitigation: 'block_ip' },
-  patch_endpoint: { label: 'Patch Vulnerable Endpoint', cost: 40, points: 35, heal: 10, mitigation: 'patch_endpoint' },
-  rotate_secrets: { label: 'Rotate Secrets', cost: 30, points: 25, heal: 5, mitigation: 'deploy_waf' },
+  deploy_waf: { label: 'Deploy WAF Rule', cost: 25, points: 20, heal: 0, mitigation: 'deploy_waf', node: 'edge-waf', shield: 'WAF' },
+  enable_rate_limit: { label: 'Enable Rate-Limiter', cost: 20, points: 15, heal: 0, mitigation: 'enable_rate_limit', node: 'auth-gateway', shield: 'Rate-Limit' },
+  block_ip: { label: 'Block Attacker IP', cost: 30, points: 25, heal: 0, mitigation: 'block_ip', node: 'core-vault', shield: 'VLAN Lock' },
+  patch_endpoint: { label: 'Patch Vulnerable Endpoint', cost: 40, points: 35, heal: 10, mitigation: 'patch_endpoint', node: 'app-cluster', shield: 'Patch' },
+  rotate_secrets: { label: 'Rotate Secrets', cost: 30, points: 25, heal: 5, mitigation: 'deploy_waf', node: 'core-vault', shield: 'Secret Rotation' },
 };
+
+const VALID_OVERCHARGE_TOKENS = ["' union select", 'alg:none', 'syn --flood', '<script', 'or 1=1'];
+const VALID_BLUE_RULES = ['drop ip', 'block /api/login', 'enforce rs256', 'waf block', 'isolate'];
 
 const wsMessageSchema = z.discriminatedUnion('type', [
   z.object({
@@ -47,14 +59,28 @@ const wsMessageSchema = z.discriminatedUnion('type', [
     roomId: z.string().trim().min(4).max(12),
   }),
   z.object({
+    type: z.literal('join_spectator'),
+    roomId: z.string().trim().min(4).max(12),
+  }),
+  z.object({
     type: z.literal('start_solo_bot'),
     scenarioId: z.enum(['web-gateway-siege', 'internal-network-breach', 'crypto-api-assault']).default('web-gateway-siege'),
     team: z.enum(['red', 'blue']).default('red'),
+    botDifficulty: z.enum(['trainee', 'analyst', 'apt']).default('analyst'),
+    botStyle: z.enum(['stealth', 'blitz', 'fortress']).default('blitz'),
   }),
   z.object({
     type: z.literal('arena_action'),
     roomId: z.string().trim().min(4).max(12),
     action: z.string().trim().min(1).max(64),
+    targetNode: z.enum(['edge-waf', 'auth-gateway', 'app-cluster', 'core-vault']).optional(),
+    overchargePayload: z.string().max(200).optional(),
+  }),
+  z.object({
+    type: z.literal('triage_alert'),
+    roomId: z.string().trim().min(4).max(12),
+    alertId: z.string().trim().min(1).max(64).optional(),
+    ruleCommand: z.string().max(120).optional(),
   }),
   z.object({
     type: z.literal('leave_room'),
@@ -65,6 +91,16 @@ const wsMessageSchema = z.discriminatedUnion('type', [
 function generateRoomCode() {
   const num = Math.floor(100 + Math.random() * 900);
   return `CYB-${num}`;
+}
+
+function createInitialNodes() {
+  return NODE_ORDER.map((id) => ({
+    id,
+    label: NODE_LABELS[id],
+    health: 100,
+    status: 'secure',
+    shields: [],
+  }));
 }
 
 export class ArenaManager {
@@ -87,22 +123,30 @@ export class ArenaManager {
       status: 'lobby',
       soloBot: false,
       botTeam: null,
+      botDifficulty: 'analyst',
+      botStyle: 'blitz',
+      telegraphedTarget: null,
       timeRemainingSec: 180,
       systemIntegrity: 100,
       redScore: 0,
       blueScore: 0,
       redEnergy: 100,
       blueEnergy: 100,
+      nodes: createInitialNodes(),
       activeMitigations: [],
+      siemAlerts: [],
+      killChain: [],
       eventFeed: [],
       players: {
         red: team === 'red' ? { ws, user } : null,
         blue: team === 'blue' ? { ws, user } : null,
       },
+      spectators: new Set(),
       winner: null,
       replayId: null,
       tickTimer: null,
       botTimer: null,
+      aptComboIdx: 0,
     };
 
     this.rooms.set(roomId, room);
@@ -146,32 +190,105 @@ export class ArenaManager {
     return room;
   }
 
-  startSoloBot(ws, user, scenarioId, team) {
+  joinSpectator(ws, user, roomId) {
+    const code = roomId.toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room) {
+      this.sendError(ws, `Room ${code} not found`);
+      return null;
+    }
+    room.spectators.add(ws);
+    ws.roomId = code;
+    ws.team = 'spectator';
+
+    this.pushEvent(room, {
+      team: 'system',
+      action: 'spectator_joined',
+      label: `${user.username} joined as Spectator`,
+      blocked: false,
+      mitre: null,
+    });
+    this.broadcastState(room);
+    return room;
+  }
+
+  startSoloBot(ws, user, scenarioId, team, botDifficulty = 'analyst', botStyle = 'blitz') {
     const room = this.createRoom(ws, user, scenarioId, team);
     const botTeam = team === 'red' ? 'blue' : 'red';
     room.soloBot = true;
     room.botTeam = botTeam;
+    room.botDifficulty = botDifficulty;
+    room.botStyle = botStyle;
     room.players[botTeam] = {
       ws: null,
-      user: { id: 'ai-bot', username: `AI_${botTeam.toUpperCase()}_BOT`, role: 'bot' },
+      user: {
+        id: 'ai-bot',
+        username: `AI_${botDifficulty.toUpperCase()}_${botStyle.toUpperCase()}`,
+        role: 'bot',
+      },
     };
 
-    this.startMatch(room, `Solo match started vs. ${room.players[botTeam].user.username}`);
+    this.startMatch(
+      room,
+      `Solo match started vs. ${room.players[botTeam].user.username}`
+    );
 
-    room.botTimer = setInterval(() => {
+    const cadenceMs =
+      botDifficulty === 'trainee' ? 6000 : botDifficulty === 'apt' ? 2500 : 4000;
+
+    const runBotTurn = () => {
       if (room.status !== 'active') return;
       if (botTeam === 'red') {
-        const keys = Object.keys(RED_ACTIONS);
-        const pick = keys[Math.floor(Math.random() * keys.length)];
-        this.executeAction(room, 'red', pick, room.players.red.user.username);
+        const pick = this.pickBotRedAction(room);
+        const targetNode = room.telegraphedTarget || this.pickDefaultTargetNode(room);
+        room.telegraphedTarget = null;
+        this.executeAction(room, 'red', pick, room.players[botTeam].user.username, { targetNode });
+
+        if (botDifficulty === 'trainee' && room.status === 'active') {
+          setTimeout(() => {
+            if (room.status !== 'active') return;
+            room.telegraphedTarget = this.pickDefaultTargetNode(room);
+            this.broadcastState(room);
+          }, Math.max(500, cadenceMs - 2000));
+        }
       } else {
         const keys = Object.keys(BLUE_ACTIONS);
-        const pick = keys[Math.floor(Math.random() * keys.length)];
-        this.executeAction(room, 'blue', pick, room.players.blue.user.username);
+        const pick =
+          botStyle === 'fortress'
+            ? keys[Math.min(keys.length - 1, Math.floor(Math.random() * 3))]
+            : keys[Math.floor(Math.random() * keys.length)];
+        this.executeAction(room, 'blue', pick, room.players[botTeam].user.username);
       }
-    }, 3500);
+    };
 
+    if (botDifficulty === 'trainee' && botTeam === 'red') {
+      room.telegraphedTarget = this.pickDefaultTargetNode(room);
+      this.broadcastState(room);
+    }
+
+    room.botTimer = setInterval(runBotTurn, cadenceMs);
     return room;
+  }
+
+  pickBotRedAction(room) {
+    if (room.botDifficulty === 'apt') {
+      const chain = ['recon_scan', 'craft_exploit', 'escalate_privileges', 'exfiltrate_data'];
+      const pick = chain[room.aptComboIdx % chain.length];
+      room.aptComboIdx += 1;
+      return pick;
+    }
+    if (room.botDifficulty === 'analyst') {
+      if (room.activeMitigations.includes('deploy_waf')) {
+        return room.redEnergy >= 40 ? 'escalate_privileges' : 'recon_scan';
+      }
+      return room.redEnergy >= 30 ? 'craft_exploit' : 'recon_scan';
+    }
+    return 'recon_scan';
+  }
+
+  pickDefaultTargetNode(room) {
+    const nextHealthy = room.nodes.find((n) => n.status !== 'compromised');
+    return nextHealthy ? nextHealthy.id : 'core-vault';
   }
 
   startMatch(room, message) {
@@ -190,7 +307,12 @@ export class ArenaManager {
         userId: room.players.red?.user?.id || room.players.blue?.user?.id || null,
         eventType: 'ARENA_MATCH_START',
         statusCode: 200,
-        metadata: { roomId: room.roomId, scenarioId: room.scenarioId, soloBot: room.soloBot },
+        metadata: {
+          roomId: room.roomId,
+          scenarioId: room.scenarioId,
+          soloBot: room.soloBot,
+          botDifficulty: room.botDifficulty,
+        },
       });
     }
 
@@ -199,6 +321,8 @@ export class ArenaManager {
       room.timeRemainingSec = Math.max(0, room.timeRemainingSec - 1);
       room.redEnergy = Math.min(100, room.redEnergy + 10);
       room.blueEnergy = Math.min(100, room.blueEnergy + 10);
+      const now = Date.now();
+      room.siemAlerts = room.siemAlerts.filter((a) => a.expiresAt > now);
 
       if (room.timeRemainingSec <= 0) {
         this.finishMatch(room);
@@ -210,7 +334,7 @@ export class ArenaManager {
     this.broadcastState(room);
   }
 
-  handleAction(ws, roomId, actionKey) {
+  handleAction(ws, roomId, actionKey, opts = {}) {
     const code = roomId.toUpperCase();
     const room = this.rooms.get(code);
     if (!room || room.status !== 'active') {
@@ -219,17 +343,68 @@ export class ArenaManager {
     }
     const team = ws.team;
     if (team !== 'red' && team !== 'blue') {
-      this.sendError(ws, 'You are not assigned to a team in this room');
+      this.sendError(ws, 'Spectators cannot perform match actions');
       return;
     }
 
-    const res = this.executeAction(room, team, actionKey, ws.user.username);
+    const res = this.executeAction(room, team, actionKey, ws.user.username, opts);
     if (!res.ok) {
       this.sendError(ws, res.error);
     }
   }
 
-  executeAction(room, team, actionKey, actorName) {
+  handleTriageAlert(ws, roomId, alertId, ruleCommand) {
+    const code = roomId.toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room || room.status !== 'active') {
+      this.sendError(ws, 'Match is not active');
+      return;
+    }
+    if (ws.team !== 'blue') {
+      this.sendError(ws, 'Only Blue Team can triage SIEM alerts');
+      return;
+    }
+
+    const now = Date.now();
+    const validRule =
+      typeof ruleCommand === 'string' &&
+      VALID_BLUE_RULES.some((r) => ruleCommand.toLowerCase().includes(r));
+
+    const alertIdx = alertId
+      ? room.siemAlerts.findIndex((a) => a.id === alertId && a.expiresAt >= now)
+      : room.siemAlerts.findIndex((a) => a.expiresAt >= now);
+
+    if (alertIdx === -1 && !validRule) {
+      this.sendError(ws, 'No active SIEM alert or valid rule command to triage');
+      return;
+    }
+
+    let targetNodeId = 'edge-waf';
+    if (alertIdx !== -1) {
+      const [triaged] = room.siemAlerts.splice(alertIdx, 1);
+      targetNodeId = triaged.targetNode || 'edge-waf';
+    }
+
+    room.blueScore += 15;
+    room.systemIntegrity = Math.min(100, room.systemIntegrity + 5);
+    const node = room.nodes.find((n) => n.id === targetNodeId);
+    if (node) {
+      node.health = Math.min(100, node.health + 5);
+      if (node.health >= 70) node.status = 'secure';
+      else if (node.health > 0) node.status = 'degraded';
+    }
+
+    this.pushEvent(room, {
+      team: 'blue',
+      action: 'siem_triage',
+      label: `${ws.user.username}: Triaged SIEM alert on ${targetNodeId} (+15 pts, +5% integrity)`,
+      blocked: true,
+      mitre: null,
+    });
+    this.broadcastState(room);
+  }
+
+  executeAction(room, team, actionKey, actorName, opts = {}) {
     if (team === 'red') {
       const def = RED_ACTIONS[actionKey];
       if (!def) return { ok: false, error: `Unknown Red action: ${actionKey}` };
@@ -238,23 +413,68 @@ export class ArenaManager {
       }
       room.redEnergy -= def.cost;
 
-      const blocked = room.activeMitigations.includes(def.counteredBy);
-      if (blocked) {
+      const targetNodeId = opts.targetNode || this.pickDefaultTargetNode(room);
+      const node = room.nodes.find((n) => n.id === targetNodeId) || room.nodes[0];
+      const overchargeRaw = String(opts.overchargePayload || '').toLowerCase();
+      const isOvercharged = VALID_OVERCHARGE_TOKENS.some((tok) => overchargeRaw.includes(tok));
+      const multiplier = isOvercharged ? 1.5 : 1;
+
+      const blocked = !isOvercharged && room.activeMitigations.includes(def.counteredBy);
+      const effectiveBlocked =
+        isOvercharged && room.activeMitigations.includes(def.counteredBy)
+          ? false
+          : blocked;
+
+      if (effectiveBlocked) {
         room.blueScore += 15;
+        room.killChain.push({
+          id: crypto.randomUUID(),
+          phase: def.phase,
+          mitre: def.mitre,
+          action: def.label,
+          targetNode: node.id,
+          outcome: 'blocked',
+          timestamp: new Date().toISOString(),
+        });
         this.pushEvent(room, {
           team: 'red',
           action: actionKey,
-          label: `${actorName}: ${def.label} BLOCKED by ${def.counteredBy}`,
+          label: `${actorName}: ${def.label} on ${node.label} BLOCKED by ${def.counteredBy}`,
           blocked: true,
           mitre: def.mitre,
         });
       } else {
-        room.redScore += def.points;
-        room.systemIntegrity = Math.max(0, room.systemIntegrity - def.damage);
+        const damage = Math.round(def.damage * multiplier);
+        const points = Math.round(def.points * multiplier);
+        room.redScore += points;
+        room.systemIntegrity = Math.max(0, room.systemIntegrity - damage);
+        node.health = Math.max(0, node.health - damage * 2);
+        node.status = node.health === 0 ? 'compromised' : 'degraded';
+
+        room.siemAlerts.unshift({
+          id: crypto.randomUUID(),
+          cve: def.cve,
+          mitre: def.mitre,
+          targetNode: node.id,
+          label: `${def.label} detected on ${node.label}`,
+          expiresAt: Date.now() + 8000,
+        });
+        if (room.siemAlerts.length > 4) room.siemAlerts.length = 4;
+
+        room.killChain.push({
+          id: crypto.randomUUID(),
+          phase: def.phase,
+          mitre: def.mitre,
+          action: isOvercharged ? `${def.label} (1.5x Overcharge)` : def.label,
+          targetNode: node.id,
+          outcome: 'hit',
+          timestamp: new Date().toISOString(),
+        });
+
         this.pushEvent(room, {
           team: 'red',
           action: actionKey,
-          label: `${actorName}: ${def.label} hit (-${def.damage}% integrity)`,
+          label: `${actorName}: ${def.label}${isOvercharged ? ' [1.5x OVERCHARGE]' : ''} hit ${node.label} (-${damage}% integrity)`,
           blocked: false,
           mitre: def.mitre,
         });
@@ -282,10 +502,21 @@ export class ArenaManager {
       room.activeMitigations.push(def.mitigation);
     }
 
+    const targetNode = room.nodes.find((n) => n.id === def.node);
+    if (targetNode) {
+      if (!targetNode.shields.includes(def.shield)) {
+        targetNode.shields.push(def.shield);
+      }
+      if (def.heal > 0) {
+        targetNode.health = Math.min(100, targetNode.health + def.heal);
+        if (targetNode.health >= 70) targetNode.status = 'secure';
+      }
+    }
+
     this.pushEvent(room, {
       team: 'blue',
       action: actionKey,
-      label: `${actorName}: ${def.label} deployed`,
+      label: `${actorName}: ${def.label} deployed on ${targetNode?.label || 'Infrastructure'}`,
       blocked: false,
       mitre: null,
     });
@@ -328,6 +559,7 @@ export class ArenaManager {
           success: room.winner === 'red',
           winner: room.winner,
           systemIntegrity: room.systemIntegrity,
+          killChain: room.killChain,
         },
       };
 
@@ -373,6 +605,12 @@ export class ArenaManager {
     const room = this.rooms.get(roomId);
     if (!room) return;
 
+    if (ws.team === 'spectator') {
+      room.spectators.delete(ws);
+      ws.roomId = null;
+      return;
+    }
+
     if (ws.team && room.players[ws.team]?.ws === ws) {
       room.players[ws.team] = null;
     }
@@ -380,7 +618,7 @@ export class ArenaManager {
 
     if (room.status === 'active') {
       this.finishMatch(room);
-    } else if (!room.players.red?.ws && !room.players.blue?.ws) {
+    } else if (!room.players.red?.ws && !room.players.blue?.ws && room.spectators.size === 0) {
       if (room.tickTimer) clearInterval(room.tickTimer);
       if (room.botTimer) clearInterval(room.botTimer);
       this.rooms.delete(roomId);
@@ -405,6 +643,9 @@ export class ArenaManager {
       scenarioTitle: room.scenarioTitle,
       status: room.status,
       soloBot: room.soloBot,
+      botDifficulty: room.botDifficulty,
+      botStyle: room.botStyle,
+      telegraphedTarget: room.telegraphedTarget,
       yourTeam: viewerTeam,
       timeRemainingSec: room.timeRemainingSec,
       systemIntegrity: room.systemIntegrity,
@@ -412,7 +653,10 @@ export class ArenaManager {
       blueScore: room.blueScore,
       redEnergy: room.redEnergy,
       blueEnergy: room.blueEnergy,
+      nodes: room.nodes,
       activeMitigations: room.activeMitigations,
+      siemAlerts: room.siemAlerts,
+      killChain: room.killChain,
       eventFeed: room.eventFeed,
       winner: room.winner,
       replayId: room.replayId,
@@ -431,6 +675,16 @@ export class ArenaManager {
           JSON.stringify({
             type: 'arena_state',
             state: this.serializeRoom(room, team),
+          })
+        );
+      }
+    }
+    for (const specWs of room.spectators) {
+      if (specWs.readyState === 1) {
+        specWs.send(
+          JSON.stringify({
+            type: 'arena_state',
+            state: this.serializeRoom(room, 'spectator'),
           })
         );
       }
@@ -507,10 +761,17 @@ export function attachArenaWebSocket(httpServer, { db, jwtSecret, logAuditEvent 
         manager.createRoom(ws, ws.user, msg.scenarioId, msg.team);
       } else if (msg.type === 'join_room') {
         manager.joinRoom(ws, ws.user, msg.roomId);
+      } else if (msg.type === 'join_spectator') {
+        manager.joinSpectator(ws, ws.user, msg.roomId);
       } else if (msg.type === 'start_solo_bot') {
-        manager.startSoloBot(ws, ws.user, msg.scenarioId, msg.team);
+        manager.startSoloBot(ws, ws.user, msg.scenarioId, msg.team, msg.botDifficulty, msg.botStyle);
       } else if (msg.type === 'arena_action') {
-        manager.handleAction(ws, msg.roomId, msg.action);
+        manager.handleAction(ws, msg.roomId, msg.action, {
+          targetNode: msg.targetNode,
+          overchargePayload: msg.overchargePayload,
+        });
+      } else if (msg.type === 'triage_alert') {
+        manager.handleTriageAlert(ws, msg.roomId, msg.alertId, msg.ruleCommand);
       } else if (msg.type === 'leave_room') {
         manager.leaveRoom(ws);
       }

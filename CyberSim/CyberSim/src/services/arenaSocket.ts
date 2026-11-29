@@ -4,6 +4,37 @@ export type ArenaScenarioId =
   | 'crypto-api-assault';
 
 export type ArenaTeam = 'red' | 'blue';
+export type ArenaViewerRole = ArenaTeam | 'spectator';
+export type ArenaNodeId = 'edge-waf' | 'auth-gateway' | 'app-cluster' | 'core-vault';
+export type BotDifficulty = 'trainee' | 'analyst' | 'apt';
+export type BotStyle = 'stealth' | 'blitz' | 'fortress';
+
+export interface ArenaNodeState {
+  id: ArenaNodeId;
+  label: string;
+  health: number;
+  status: 'secure' | 'degraded' | 'compromised';
+  shields: string[];
+}
+
+export interface SiemAlertItem {
+  id: string;
+  cve: string;
+  mitre: string;
+  targetNode: ArenaNodeId;
+  label: string;
+  expiresAt: number;
+}
+
+export interface KillChainEntry {
+  id: string;
+  phase: string;
+  mitre: string;
+  action: string;
+  targetNode: ArenaNodeId;
+  outcome: 'hit' | 'blocked';
+  timestamp: string;
+}
 
 export interface ArenaEventItem {
   id: string;
@@ -21,14 +52,20 @@ export interface ArenaState {
   scenarioTitle: string;
   status: 'lobby' | 'active' | 'finished';
   soloBot: boolean;
-  yourTeam: ArenaTeam;
+  botDifficulty: BotDifficulty;
+  botStyle: BotStyle;
+  telegraphedTarget: ArenaNodeId | null;
+  yourTeam: ArenaViewerRole;
   timeRemainingSec: number;
   systemIntegrity: number;
   redScore: number;
   blueScore: number;
   redEnergy: number;
   blueEnergy: number;
+  nodes: ArenaNodeState[];
   activeMitigations: string[];
+  siemAlerts: SiemAlertItem[];
+  killChain: KillChainEntry[];
   eventFeed: ArenaEventItem[];
   winner: ArenaTeam | null;
   replayId: string | null;
@@ -104,12 +141,40 @@ export class ArenaSocketClient {
     this.send({ type: 'join_room', roomId });
   }
 
-  startSoloBot(scenarioId: ArenaScenarioId, team: ArenaTeam): void {
-    this.send({ type: 'start_solo_bot', scenarioId, team });
+  joinSpectator(roomId: string): void {
+    this.send({ type: 'join_spectator', roomId });
   }
 
-  sendAction(roomId: string, action: string): void {
-    this.send({ type: 'arena_action', roomId, action });
+  startSoloBot(
+    scenarioId: ArenaScenarioId,
+    team: ArenaTeam,
+    botDifficulty: BotDifficulty = 'analyst',
+    botStyle: BotStyle = 'blitz'
+  ): void {
+    this.send({ type: 'start_solo_bot', scenarioId, team, botDifficulty, botStyle });
+  }
+
+  sendAction(
+    roomId: string,
+    action: string,
+    opts?: { targetNode?: ArenaNodeId; overchargePayload?: string }
+  ): void {
+    this.send({
+      type: 'arena_action',
+      roomId,
+      action,
+      ...(opts?.targetNode ? { targetNode: opts.targetNode } : {}),
+      ...(opts?.overchargePayload ? { overchargePayload: opts.overchargePayload } : {}),
+    });
+  }
+
+  triageAlert(roomId: string, alertId?: string, ruleCommand?: string): void {
+    this.send({
+      type: 'triage_alert',
+      roomId,
+      ...(alertId ? { alertId } : {}),
+      ...(ruleCommand ? { ruleCommand } : {}),
+    });
   }
 
   leaveRoom(roomId: string): void {

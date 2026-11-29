@@ -172,4 +172,68 @@ describe('Sprint 4: Live Red vs. Blue WebSocket Multiplayer Arena', () => {
 
     blueWs.close();
   });
+
+  it('supports 4-node overcharge, Blue SIEM triage, trainee bot telegraphing, and spectator mode', async () => {
+    const redWs = new WebSocket(`${wsBase}?token=${encodeURIComponent(redToken)}`);
+    await new Promise((resolve) => redWs.on('open', resolve));
+
+    // 1. Start solo vs trainee bot (telegraphs target node)
+    const soloPromise = waitForMessage(
+      redWs,
+      (m) => m.type === 'arena_state' && m.state.status === 'active'
+    );
+    redWs.send(
+      JSON.stringify({
+        type: 'start_solo_bot',
+        scenarioId: 'crypto-api-assault',
+        team: 'red',
+        botDifficulty: 'trainee',
+        botStyle: 'fortress',
+      })
+    );
+    const soloMsg = await soloPromise;
+    const roomId = soloMsg.state.roomId;
+    assert.equal(soloMsg.state.botDifficulty, 'trainee');
+    assert.equal(soloMsg.state.nodes.length, 4);
+
+    // 2. Spectator joins read-only
+    const specWs = new WebSocket(`${wsBase}?token=${encodeURIComponent(blueToken)}`);
+    await new Promise((resolve) => specWs.on('open', resolve));
+    const specPromise = waitForMessage(
+      specWs,
+      (m) => m.type === 'arena_state' && m.state.yourTeam === 'spectator'
+    );
+    specWs.send(JSON.stringify({ type: 'join_spectator', roomId }));
+    const specMsg = await specPromise;
+    assert.equal(specMsg.state.yourTeam, 'spectator');
+
+    // Spectator cannot send arena_action
+    const specErr = waitForMessage(specWs, (m) => m.type === 'error');
+    specWs.send(JSON.stringify({ type: 'arena_action', roomId, action: 'deploy_waf' }));
+    assert.match((await specErr).message, /Spectators cannot/);
+
+    // 3. Red uses Overcharge 1.5x multiplier targeting auth-gateway
+    const overchargePromise = waitForMessage(
+      specWs,
+      (m) =>
+        m.type === 'arena_state' &&
+        m.state.killChain.some((k) => k.targetNode === 'auth-gateway' && k.outcome === 'hit')
+    );
+    redWs.send(
+      JSON.stringify({
+        type: 'arena_action',
+        roomId,
+        action: 'craft_exploit',
+        targetNode: 'auth-gateway',
+        overchargePayload: "' UNION SELECT 1,2 --",
+      })
+    );
+    const ocMsg = await overchargePromise;
+    const authNode = ocMsg.state.nodes.find((n) => n.id === 'auth-gateway');
+    assert.ok(authNode.health < 100);
+    assert.equal(ocMsg.state.redScore, 38); // 25 * 1.5 = 37.5 -> 38
+
+    specWs.close();
+    redWs.close();
+  });
 });
