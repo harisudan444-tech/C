@@ -130,8 +130,10 @@ function initDatabase(dbPath) {
       mitre_id TEXT NOT NULL,
       cwe_id TEXT NOT NULL,
       description TEXT NOT NULL,
-      starter_code TEXT NOT NULL,
-      solution_hint TEXT NOT NULL,
+      scenario_type TEXT NOT NULL DEFAULT 'wasm-code',
+      config_json TEXT NOT NULL DEFAULT '{}',
+      starter_code TEXT NOT NULL DEFAULT '',
+      solution_hint TEXT NOT NULL DEFAULT '',
       benign_tests_json TEXT NOT NULL DEFAULT '[]',
       adversarial_tests_json TEXT NOT NULL DEFAULT '[]',
       created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -139,6 +141,8 @@ function initDatabase(dbPath) {
       created_at TEXT NOT NULL
     );
   `);
+  try { db.exec("ALTER TABLE custom_scenarios ADD COLUMN scenario_type TEXT NOT NULL DEFAULT 'wasm-code'"); } catch {}
+  try { db.exec("ALTER TABLE custom_scenarios ADD COLUMN config_json TEXT NOT NULL DEFAULT '{}'"); } catch {}
   return db;
 }
 
@@ -230,8 +234,10 @@ function formatCustomScenario(row) {
     mitreId: row.mitre_id,
     cweId: row.cwe_id,
     description: row.description,
-    starterCode: row.starter_code,
-    solutionHint: row.solution_hint,
+    scenarioType: row.scenario_type || 'wasm-code',
+    configJson: JSON.parse(row.config_json || '{}'),
+    starterCode: row.starter_code || '',
+    solutionHint: row.solution_hint || '',
     benignTests: JSON.parse(row.benign_tests_json || '[]'),
     adversarialTests: JSON.parse(row.adversarial_tests_json || '[]'),
     createdBy: row.created_by ?? null,
@@ -862,13 +868,26 @@ export function createApp(options = {}) {
       const body = req.validatedBody;
       const id = `custom-${crypto.randomUUID().slice(0, 8)}`;
       const now = new Date().toISOString();
+      const cfg = {
+        ...(body.configJson || {}),
+        ...(body.cvssScore !== undefined ? { cvssScore: body.cvssScore } : {}),
+        ...(body.cvssVector !== undefined ? { cvssVector: body.cvssVector } : {}),
+        ...(body.forensicArtifacts !== undefined ? { forensicArtifacts: body.forensicArtifacts } : {}),
+        ...(body.stages !== undefined ? { stages: body.stages } : {}),
+        ...(body.remediationCheck !== undefined ? { remediationCheck: body.remediationCheck } : {}),
+      };
+      const starterCode = body.starterCode ?? String(cfg.starterCode || '');
+      const solutionHint = body.solutionHint ?? String(cfg.solutionHint || '');
+      const benignTests = body.benignTests ?? (Array.isArray(cfg.benignTests) ? cfg.benignTests : []);
+      const adversarialTests =
+        body.adversarialTests ?? (Array.isArray(cfg.adversarialTests) ? cfg.adversarialTests : []);
 
       db.prepare(
         `INSERT INTO custom_scenarios (
           id, title, category, difficulty, mitre_id, cwe_id, description,
-          starter_code, solution_hint, benign_tests_json, adversarial_tests_json,
+          scenario_type, config_json, starter_code, solution_hint, benign_tests_json, adversarial_tests_json,
           created_by, creator_name, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         id,
         body.title,
@@ -877,10 +896,12 @@ export function createApp(options = {}) {
         body.mitreId,
         body.cweId,
         body.description,
-        body.starterCode,
-        body.solutionHint,
-        JSON.stringify(body.benignTests),
-        JSON.stringify(body.adversarialTests),
+        body.scenarioType,
+        JSON.stringify(cfg),
+        starterCode,
+        solutionHint,
+        JSON.stringify(benignTests),
+        JSON.stringify(adversarialTests),
         req.user.id,
         req.user.username,
         now
@@ -891,7 +912,12 @@ export function createApp(options = {}) {
         userId: req.user.id,
         eventType: 'CUSTOM_SCENARIO_CREATED',
         statusCode: 201,
-        metadata: { scenarioId: id, title: body.title, mitreId: body.mitreId },
+        metadata: {
+          scenarioId: id,
+          scenarioType: body.scenarioType,
+          title: body.title,
+          mitreId: body.mitreId,
+        },
       });
 
       const saved = db.prepare('SELECT * FROM custom_scenarios WHERE id = ?').get(id);

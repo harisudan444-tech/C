@@ -106,14 +106,26 @@ export interface MentorResponse {
   traceId?: string | null;
 }
 
+export type CustomScenarioType = 'wasm-code' | 'attack-lab' | 'arena-battle';
+export type CustomScenarioCategory =
+  | 'web'
+  | 'network'
+  | 'social'
+  | 'system'
+  | 'crypto'
+  | 'cloud'
+  | 'malware';
+
 export interface CustomScenarioRecord {
   id: string;
   title: string;
-  category: 'web' | 'network' | 'social' | 'system' | 'crypto';
+  category: CustomScenarioCategory;
   difficulty: 'beginner' | 'intermediate' | 'advanced';
   mitreId: string;
   cweId: string;
   description: string;
+  scenarioType: CustomScenarioType;
+  configJson?: Record<string, any>;
   starterCode: string;
   solutionHint: string;
   benignTests: string[];
@@ -871,13 +883,25 @@ export class CyberSimApiClient {
   }
 
   async createCustomScenario(
-    input: Omit<CustomScenarioRecord, 'id' | 'createdAt' | 'createdBy' | 'creatorName'>
+    input: Partial<CustomScenarioRecord> & {
+      title: string;
+      category: CustomScenarioCategory;
+      difficulty: 'beginner' | 'intermediate' | 'advanced';
+      mitreId: string;
+      cweId: string;
+      description: string;
+      scenarioType: CustomScenarioType;
+    }
   ): Promise<SyncResponse> {
     const localKey = 'cybersim_custom_scenarios';
     const token = this.getToken();
     if (!token) {
       const localRecord: CustomScenarioRecord = {
         ...input,
+        starterCode: input.starterCode ?? '',
+        solutionHint: input.solutionHint ?? '',
+        benignTests: input.benignTests ?? [],
+        adversarialTests: input.adversarialTests ?? [],
         id: `custom-${Date.now().toString(36)}`,
         createdAt: new Date().toISOString(),
       };

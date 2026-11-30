@@ -156,18 +156,122 @@ export const aiMentorSchema = z.object({
     .default([]),
 });
 
-export const customScenarioPostSchema = z.object({
-  title: z.string().trim().min(3, 'Title must be at least 3 characters').max(255),
-  category: z.enum(['web', 'network', 'social', 'system', 'crypto']),
-  difficulty: z.enum(['beginner', 'intermediate', 'advanced']),
-  mitreId: z.string().trim().min(2).max(64),
-  cweId: z.string().trim().min(2).max(64),
-  description: z.string().trim().min(10).max(5000),
-  starterCode: z.string().min(5).max(30000),
-  solutionHint: z.string().trim().min(3).max(2000),
-  benignTests: z.array(z.string().trim().min(1).max(2000)).min(1).max(20),
-  adversarialTests: z.array(z.string().trim().min(1).max(2000)).min(1).max(20),
+const forensicArtifactsSchema = z
+  .object({
+    siemLogs: z.array(z.string().max(1000)).max(20).optional(),
+    packetHexOrSummary: z.string().max(4000).optional(),
+    sourceCodeSnippet: z.string().max(8000).optional(),
+  })
+  .optional();
+
+const attackStageSchema = z.object({
+  title: z.string().trim().min(2).max(160),
+  objective: z.string().trim().min(3).max(500),
+  expectedPattern: z.string().trim().min(1).max(500),
+  simulatedResponse: z.string().max(4000).default(''),
+  hint: z.string().max(1000).optional(),
+  xp: z.number().int().min(5).max(500).optional(),
 });
+
+const remediationCheckSchema = z
+  .object({
+    title: z.string().trim().min(2).max(160),
+    prompt: z.string().trim().min(3).max(1000),
+    placeholder: z.string().max(500).optional(),
+    expectedPattern: z.string().trim().min(1).max(500),
+    successMessage: z.string().max(500).optional(),
+  })
+  .optional()
+  .nullable();
+
+export const customScenarioPostSchema = z
+  .object({
+    title: z.string().trim().min(3, 'Title must be at least 3 characters').max(255),
+    category: z.enum(['web', 'network', 'social', 'system', 'crypto', 'cloud', 'malware']),
+    difficulty: z.enum(['beginner', 'intermediate', 'advanced']),
+    mitreId: z.string().trim().min(2).max(64),
+    cweId: z.string().trim().min(2).max(64),
+    description: z.string().trim().min(10).max(5000),
+    scenarioType: z.enum(['wasm-code', 'attack-lab', 'arena-battle']).default('wasm-code'),
+    starterCode: z.string().max(30000).optional(),
+    solutionHint: z.string().trim().max(2000).optional(),
+    benignTests: z.array(z.string().trim().min(1).max(2000)).max(20).optional(),
+    adversarialTests: z.array(z.string().trim().min(1).max(2000)).max(20).optional(),
+    cvssScore: z.number().min(0).max(10).optional(),
+    cvssVector: z.string().trim().max(120).optional(),
+    forensicArtifacts: forensicArtifactsSchema,
+    stages: z.array(attackStageSchema).max(6).optional(),
+    remediationCheck: remediationCheckSchema,
+    configJson: z
+      .record(z.unknown())
+      .superRefine((cfg, ctx) => {
+        if (cfg.cvssScore !== undefined && (typeof cfg.cvssScore !== 'number' || cfg.cvssScore < 0 || cfg.cvssScore > 10)) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cvssScore'], message: 'cvssScore must be between 0.0 and 10.0' });
+        }
+        if (cfg.cvssVector !== undefined && typeof cfg.cvssVector !== 'string') {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cvssVector'], message: 'cvssVector must be a string' });
+        }
+        if (cfg.forensicArtifacts !== undefined) {
+          const parsed = forensicArtifactsSchema.safeParse(cfg.forensicArtifacts);
+          if (!parsed.success) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['forensicArtifacts'], message: 'Invalid forensicArtifacts format' });
+          }
+        }
+        if (cfg.stages !== undefined) {
+          const parsed = z.array(attackStageSchema).max(6).safeParse(cfg.stages);
+          if (!parsed.success) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['stages'], message: 'Invalid stages[] format' });
+          }
+        }
+        if (cfg.remediationCheck !== undefined) {
+          const parsed = remediationCheckSchema.safeParse(cfg.remediationCheck);
+          if (!parsed.success) {
+            ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['remediationCheck'], message: 'Invalid remediationCheck format' });
+          }
+        }
+      })
+      .optional(),
+  })
+  .superRefine((data, ctx) => {
+    const cfg = data.configJson || {};
+    if (data.scenarioType === 'wasm-code') {
+      const code = data.starterCode || cfg.starterCode;
+      const benign = data.benignTests || cfg.benignTests;
+      const adv = data.adversarialTests || cfg.adversarialTests;
+      if (typeof code !== 'string' || code.trim().length < 5) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['starterCode'], message: 'starterCode is required for wasm-code' });
+      }
+      if (!Array.isArray(benign) || benign.length === 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['benignTests'], message: 'At least one benign test is required' });
+      }
+      if (!Array.isArray(adv) || adv.length === 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['adversarialTests'], message: 'At least one adversarial test is required' });
+      }
+    } else if (data.scenarioType === 'attack-lab') {
+      if (typeof cfg.targetEndpoint !== 'string' || !cfg.targetEndpoint.trim()) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'targetEndpoint'], message: 'targetEndpoint is required for attack-lab' });
+      }
+      const stages = data.stages ?? cfg.stages;
+      const hasStages = Array.isArray(stages) && stages.length > 0;
+      const hasPattern = typeof cfg.expectedPayloadPattern === 'string' && cfg.expectedPayloadPattern.trim().length > 0;
+      if (!hasStages && !hasPattern) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'expectedPayloadPattern'], message: 'expectedPayloadPattern or stages[] is required for attack-lab' });
+      }
+      if (!hasStages && (!Array.isArray(cfg.objectives) || cfg.objectives.length === 0)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'objectives'], message: 'objectives[] or stages[] is required for attack-lab' });
+      }
+    } else if (data.scenarioType === 'arena-battle') {
+      if (!Array.isArray(cfg.nodes) || cfg.nodes.length !== 4) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'nodes'], message: 'Exactly 4 nodes are required for arena-battle' });
+      }
+      if (!Array.isArray(cfg.redAttacks) || cfg.redAttacks.length === 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'redAttacks'], message: 'redAttacks[] is required for arena-battle' });
+      }
+      if (!Array.isArray(cfg.blueDefenses) || cfg.blueDefenses.length === 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'blueDefenses'], message: 'blueDefenses[] is required for arena-battle' });
+      }
+    }
+  });
 
 export const customScenarioIdParamsSchema = z.object({
   id: z.string().trim().min(1).max(64),

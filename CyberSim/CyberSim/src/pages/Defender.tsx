@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import Editor from '@monaco-editor/react';
 import {
   ShieldCheck,
@@ -37,8 +38,21 @@ import { irScenarios, IRScenario } from '@/data/irScenarioData';
 import { useProgressStore } from '@/store/useProgressStore';
 
 export const Defender: React.FC = () => {
-  const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir' | 'arena' | 'wasm'>('patch');
+  const [searchParams] = useSearchParams();
+  const initialTab = searchParams.get('tab');
+  const validTabs = ['patch', 'soc', 'ir', 'arena', 'wasm'] as const;
+  const resolvedInitialTab = validTabs.includes(initialTab as (typeof validTabs)[number])
+    ? (initialTab as (typeof validTabs)[number])
+    : 'patch';
+  const [activeModule, setActiveModule] = useState<'patch' | 'soc' | 'ir' | 'arena' | 'wasm'>(resolvedInitialTab);
   const [copilotOpen, setCopilotOpen] = useState(false);
+
+  useEffect(() => {
+    const tab = searchParams.get('tab');
+    if (tab && validTabs.includes(tab as (typeof validTabs)[number])) {
+      setActiveModule(tab as (typeof validTabs)[number]);
+    }
+  }, [searchParams]);
 
   // Module 1: Patch State
   const [selectedPatchIndex, setSelectedPatchIndex] = useState(0);

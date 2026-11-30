@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Swords,
   Shield,
@@ -29,8 +30,9 @@ import {
 } from '@/services/arenaSocket';
 import { useUIStore } from '@/store/useUIStore';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
+import { getCvssBadgeMeta } from '@/data/scenarioTemplates';
 
-const SCENARIO_OPTIONS: { id: ArenaScenarioId; title: string; summary: string }[] = [
+const SCENARIO_OPTIONS: { id: ArenaScenarioId; title: string; summary: string; isCustom?: boolean }[] = [
   {
     id: 'web-gateway-siege',
     title: 'Web Gateway Siege',
@@ -64,12 +66,18 @@ const BLUE_DECK = [
 ];
 
 export const LiveArena: React.FC = () => {
+  const [searchParams] = useSearchParams();
   const socketRef = useRef<ArenaSocketClient | null>(null);
   const reducedMotion = useUIStore((s) => s.reducedMotion);
 
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [selectedScenario, setSelectedScenario] = useState<ArenaScenarioId>('web-gateway-siege');
+  const [customArenaScenarios, setCustomArenaScenarios] = useState<
+    { id: ArenaScenarioId; title: string; summary: string; isCustom?: boolean }[]
+  >([]);
+  const [selectedScenario, setSelectedScenario] = useState<ArenaScenarioId>(
+    searchParams.get('scenario') || 'web-gateway-siege'
+  );
   const [selectedTeam, setSelectedTeam] = useState<ArenaTeam>('red');
   const [botDifficulty, setBotDifficulty] = useState<BotDifficulty>('analyst');
   const [botStyle, setBotStyle] = useState<BotStyle>('blitz');
@@ -83,6 +91,28 @@ export const LiveArena: React.FC = () => {
   const [copilotOpen, setCopilotOpen] = useState(false);
 
   const token = apiClient.getToken();
+
+  useEffect(() => {
+    const paramScenario = searchParams.get('scenario');
+    if (paramScenario) {
+      setSelectedScenario(paramScenario);
+    }
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (!token) return;
+    void apiClient.fetchCustomScenarios().then((scenarios) => {
+      const arenaCustoms = scenarios
+        .filter((cs) => cs.scenarioType === 'arena-battle')
+        .map((cs) => ({
+          id: cs.id,
+          title: cs.title,
+          summary: `${cs.category.toUpperCase()} • ${cs.description}`,
+          isCustom: true,
+        }));
+      setCustomArenaScenarios(arenaCustoms);
+    });
+  }, [token]);
 
   useEffect(() => {
     if (!token) return;
@@ -172,7 +202,7 @@ export const LiveArena: React.FC = () => {
 
           {/* Scenario Picker */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {SCENARIO_OPTIONS.map((sc) => (
+            {[...SCENARIO_OPTIONS, ...customArenaScenarios].map((sc) => (
               <button
                 key={sc.id}
                 type="button"
@@ -183,8 +213,15 @@ export const LiveArena: React.FC = () => {
                     : 'bg-cyber-card border-cyber-border text-slate-300 hover:border-info/50 light-pill'
                 }`}
               >
-                <div className="text-xs font-bold">{sc.title}</div>
-                <div className="text-[11px] opacity-80 mt-1 leading-relaxed">{sc.summary}</div>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold">{sc.title}</div>
+                  {'isCustom' in sc && sc.isCustom && (
+                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-300">
+                      CUSTOM
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] opacity-80 mt-1 leading-relaxed line-clamp-2">{sc.summary}</div>
               </button>
             ))}
           </div>
@@ -309,7 +346,14 @@ export const LiveArena: React.FC = () => {
 
   const isSpectator = arenaState.yourTeam === 'spectator';
   const myEnergy = arenaState.yourTeam === 'red' ? arenaState.redEnergy : arenaState.blueEnergy;
-  const deck = arenaState.yourTeam === 'red' ? RED_DECK : BLUE_DECK;
+  const deck =
+    arenaState.yourTeam === 'red'
+      ? arenaState.customRedDeck && arenaState.customRedDeck.length > 0
+        ? arenaState.customRedDeck
+        : RED_DECK
+      : arenaState.customBlueDeck && arenaState.customBlueDeck.length > 0
+      ? arenaState.customBlueDeck
+      : BLUE_DECK;
   const latestEvent = arenaState.eventFeed[0];
   const hitCount = arenaState.killChain.filter((k) => k.outcome === 'hit').length;
   const blockCount = arenaState.killChain.filter((k) => k.outcome === 'blocked').length;
@@ -349,6 +393,17 @@ export const LiveArena: React.FC = () => {
               <span>{copiedCode ? 'Copied' : 'Copy Code'}</span>
             </button>
             <span className="text-xs font-bold text-white">{arenaState.scenarioTitle}</span>
+            {typeof arenaState.cvssScore === 'number' && (() => {
+              const cvss = getCvssBadgeMeta(arenaState.cvssScore);
+              return (
+                <span
+                  title={arenaState.cvssVector || undefined}
+                  className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${cvss.className}`}
+                >
+                  CVSS {arenaState.cvssScore.toFixed(1)} {cvss.label}
+                </span>
+              );
+            })()}
             {isSpectator && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-purple-500/15 border border-purple-400/40 text-purple-300 text-[10px] font-mono font-bold">
                 <Eye className="w-3 h-3" />

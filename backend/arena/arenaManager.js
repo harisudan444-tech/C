@@ -51,7 +51,7 @@ const VALID_BLUE_RULES = ['drop ip', 'block /api/login', 'enforce rs256', 'waf b
 const wsMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('create_room'),
-    scenarioId: z.enum(['web-gateway-siege', 'internal-network-breach', 'crypto-api-assault']).default('web-gateway-siege'),
+    scenarioId: z.string().trim().min(1).max(100).default('web-gateway-siege'),
     team: z.enum(['red', 'blue']).default('red'),
   }),
   z.object({
@@ -64,7 +64,7 @@ const wsMessageSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('start_solo_bot'),
-    scenarioId: z.enum(['web-gateway-siege', 'internal-network-breach', 'crypto-api-assault']).default('web-gateway-siege'),
+    scenarioId: z.string().trim().min(1).max(100).default('web-gateway-siege'),
     team: z.enum(['red', 'blue']).default('red'),
     botDifficulty: z.enum(['trainee', 'analyst', 'apt']).default('analyst'),
     botStyle: z.enum(['stealth', 'blitz', 'fortress']).default('blitz'),
@@ -110,16 +110,50 @@ export class ArenaManager {
     this.rooms = new Map();
   }
 
+  loadCustomScenario(scenarioId) {
+    if (!scenarioId || !scenarioId.startsWith('custom-') || !this.db) return null;
+    try {
+      const row = this.db
+        .prepare("SELECT * FROM custom_scenarios WHERE id = ? AND scenario_type = 'arena-battle'")
+        .get(scenarioId);
+      if (!row) return null;
+      return {
+        title: row.title,
+        config: JSON.parse(row.config_json || '{}'),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   createRoom(ws, user, scenarioId, team) {
     let roomId = generateRoomCode();
     while (this.rooms.has(roomId)) {
       roomId = generateRoomCode();
     }
 
+    const custom = this.loadCustomScenario(scenarioId);
+    const customNodes = Array.isArray(custom?.config?.nodes) && custom.config.nodes.length === 4
+      ? custom.config.nodes.map((n, i) => ({
+          id: NODE_ORDER[i],
+          label: String(n.label || NODE_LABELS[NODE_ORDER[i]]),
+          health: 100,
+          status: 'secure',
+          shields: [],
+        }))
+      : createInitialNodes();
+
+    const customRedDeck = Array.isArray(custom?.config?.redAttacks)
+      ? custom.config.redAttacks
+      : null;
+    const customBlueDeck = Array.isArray(custom?.config?.blueDefenses)
+      ? custom.config.blueDefenses
+      : null;
+
     const room = {
       roomId,
       scenarioId,
-      scenarioTitle: ARENA_SCENARIOS[scenarioId]?.title || scenarioId,
+      scenarioTitle: custom?.title || ARENA_SCENARIOS[scenarioId]?.title || scenarioId,
       status: 'lobby',
       soloBot: false,
       botTeam: null,
@@ -132,7 +166,12 @@ export class ArenaManager {
       blueScore: 0,
       redEnergy: 100,
       blueEnergy: 100,
-      nodes: createInitialNodes(),
+      nodes: customNodes,
+      customRedDeck,
+      customBlueDeck,
+      cvssScore: typeof custom?.config?.cvssScore === 'number' ? custom.config.cvssScore : null,
+      cvssVector: typeof custom?.config?.cvssVector === 'string' ? custom.config.cvssVector : null,
+      forensicArtifacts: custom?.config?.forensicArtifacts || null,
       activeMitigations: [],
       siemAlerts: [],
       killChain: [],
@@ -654,6 +693,11 @@ export class ArenaManager {
       redEnergy: room.redEnergy,
       blueEnergy: room.blueEnergy,
       nodes: room.nodes,
+      customRedDeck: room.customRedDeck || null,
+      customBlueDeck: room.customBlueDeck || null,
+      cvssScore: room.cvssScore ?? null,
+      cvssVector: room.cvssVector ?? null,
+      forensicArtifacts: room.forensicArtifacts ?? null,
       activeMitigations: room.activeMitigations,
       siemAlerts: room.siemAlerts,
       killChain: room.killChain,

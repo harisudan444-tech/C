@@ -1,7 +1,4 @@
-export type ArenaScenarioId =
-  | 'web-gateway-siege'
-  | 'internal-network-breach'
-  | 'crypto-api-assault';
+export type ArenaScenarioId = string;
 
 export type ArenaTeam = 'red' | 'blue';
 export type ArenaViewerRole = ArenaTeam | 'spectator';
@@ -64,6 +61,27 @@ export interface ArenaState {
   blueEnergy: number;
   nodes: ArenaNodeState[];
   activeMitigations: string[];
+  customRedDeck?: Array<{
+    id: string;
+    label: string;
+    mitre: string;
+    cost: number;
+    damage: number;
+    targetNode: string;
+  }> | null;
+  customBlueDeck?: Array<{
+    id: string;
+    label: string;
+    cost: number;
+    mitigation: string;
+  }> | null;
+  cvssScore?: number | null;
+  cvssVector?: string | null;
+  forensicArtifacts?: {
+    siemLogs?: string[];
+    packetHexOrSummary?: string;
+    sourceCodeSnippet?: string;
+  } | null;
   siemAlerts: SiemAlertItem[];
   killChain: KillChainEntry[];
   eventFeed: ArenaEventItem[];
