@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { CorpPortalView } from '@/components/sandbox/CorpPortalView';
 import { SecurityTerminalView } from '@/components/sandbox/SecurityTerminalView';
-import { NetworkRangeView } from '@/components/sandbox/NetworkRangeView';
+import { NetworkSimulatorWorkbench } from '@/components/sandbox/NetworkSimulatorWorkbench';
 import { WasmSandboxRunner } from '@/components/sandbox/WasmSandboxRunner';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 
@@ -112,7 +112,7 @@ export const Sandbox: React.FC = () => {
           }`}
         >
           <Shield className="w-4 h-4" />
-          <span>3. Free-Build Network Cyber Range (ACL Rules)</span>
+          <span>3. Visual Network Cyber Range Workbench</span>
         </button>
 
         <button
@@ -132,7 +132,7 @@ export const Sandbox: React.FC = () => {
       <div className="mt-4 code-surface rounded-2xl border border-cyber-border p-2">
         {activeMode === 'corpportal' && <CorpPortalView />}
         {activeMode === 'terminal' && <SecurityTerminalView />}
-        {activeMode === 'range' && <NetworkRangeView />}
+        {activeMode === 'range' && <NetworkSimulatorWorkbench />}
         {activeMode === 'wasm' && <WasmSandboxRunner />}
       </div>
     </div>

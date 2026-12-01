@@ -1,0 +1,2478 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Play,
+  Pause,
+  SkipForward,
+  Send,
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  Grid,
+  Radio,
+  Shield,
+  Terminal,
+  Activity,
+  Trash2,
+  Plus,
+  RotateCcw,
+  Cable,
+  Copy,
+  ShieldAlert,
+  Undo2,
+  Eraser,
+  ArrowUp,
+  ArrowDown,
+  Unlink,
+  BookOpen,
+  Gauge,
+  Flame,
+  Table2,
+  Download,
+  Upload,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+} from 'lucide-react';
+import {
+  AclProtocol,
+  AclRule,
+  computePostureScore,
+  createHardwareNode,
+  createInitialTopology,
+  duplicateNode,
+  EQUIPMENT_CATALOG,
+  EquipmentCategory,
+  getReachableBlastRadius,
+  HardwareType,
+  isValidCidr,
+  isValidIpv4,
+  LinkMedium,
+  NetworkLink,
+  NetworkNode,
+  NetworkPacket,
+  NetworkSimulationState,
+  PacketProtocol,
+  PROTOCOL_PRESETS,
+  removeLink,
+  removeNodeCascade,
+  runDeviceCliCommand,
+  SecurityZone,
+  spawnPacket,
+  stepSimulation,
+  TopologyPresetId,
+  updateNodeProperties,
+} from '@/simulation/networkEngine';
+import { HardwareNodeSvg } from './HardwareNodeSvg';
+import { GuideHighlightTarget, TopologyGuideDrawer } from './TopologyGuideDrawer';
+
+const NODE_WIDTH = 180;
+const NODE_HEIGHT = 96;
+
+const CATEGORIES: EquipmentCategory[] = [
+  'Perimeter & Routing',
+  'Security Appliances',
+  'Compute & Storage',
+  'Threat & Telemetry',
+];
+
+const PROTOCOLS: PacketProtocol[] = [
+  'HTTPS',
+  'SQLI',
+  'XSS',
+  'SSRF',
+  'C2_BEACON',
+  'SYN_FLOOD',
+  'DNS_TUNNEL',
+  'ARP_SPOOF',
+];
+
+const ACL_PROTOCOLS: AclProtocol[] = [
+  'ANY',
+  'TCP',
+  'UDP',
+  'HTTP',
+  'SQLI',
+  'XSS',
+  'SSRF',
+  'C2_BEACON',
+  'SYN_FLOOD',
+  'DNS_TUNNEL',
+  'ARP_SPOOF',
+];
+
+const SECURITY_ZONES: SecurityZone[] = [
+  'External WAN',
+  'DMZ',
+  'Internal LAN',
+  'Restricted Vault',
+];
+
+export const NetworkSimulatorWorkbench: React.FC = () => {
+  const [simState, setSimState] = useState<NetworkSimulationState>(() =>
+    createInitialTopology('enterprise-dmz')
+  );
+  const [undoStack, setUndoStack] = useState<NetworkSimulationState[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [speed, setSpeed] = useState<0.5 | 1 | 2>(1);
+  const [autoTraffic, setAutoTraffic] = useState(false);
+  const [snapToGrid, setSnapToGrid] = useState(true);
+
+  // Viewport Pan & Zoom
+  const [zoom, setZoom] = useState(0.95);
+  const [pan, setPan] = useState({ x: 24, y: 24 });
+  const zoomPanRef = useRef({ zoom: 0.95, pan: { x: 24, y: 24 } });
+  zoomPanRef.current = { zoom, pan };
+
+  const [isPanning, setIsPanning] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+  const panStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
+  const canvasViewportRef = useRef<HTMLDivElement | null>(null);
+
+  // Unified Pointer Dragging (Palette-to-Canvas & On-Canvas Nodes) + rAF
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const nodeDragOffsetRef = useRef({ dx: 0, dy: 0 });
+  const dragSnapshotTakenRef = useRef(false);
+  const rafRef = useRef<number | null>(null);
+
+  const [paletteDrag, setPaletteDrag] = useState<{
+    type: HardwareType;
+    name: string;
+    startX: number;
+    startY: number;
+    clientX: number;
+    clientY: number;
+    active: boolean;
+  } | null>(null);
+
+  // Port Wiring
+  const [wiringFrom, setWiringFrom] = useState<{
+    nodeId: string;
+    port: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [wiringCursor, setWiringCursor] = useState<{ x: number; y: number } | null>(null);
+  const [linkMedium, setLinkMedium] = useState<LinkMedium>('fiber');
+
+  // Selection, Inline Rename, Context Menu & Drawer
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>('n-fw');
+  const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editingHostname, setEditingHostname] = useState('');
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    kind: 'node' | 'link';
+    targetId: string;
+  } | null>(null);
+
+  const [selectedPacketId, setSelectedPacketId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<'sniffer' | 'config' | 'cli' | 'matrix'>('sniffer');
+  const [blockedPulseNodeId, setBlockedPulseNodeId] = useState<string | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [highlightedSection, setHighlightedSection] = useState<GuideHighlightTarget | null>(null);
+  const [showLinkTelemetry, setShowLinkTelemetry] = useState(false);
+  const [showBlastRadius, setShowBlastRadius] = useState(false);
+  const [showZoneFrames, setShowZoneFrames] = useState(true);
+  const [nocStripOpen, setNocStripOpen] = useState(true);
+  const [alertPulseNodeId, setAlertPulseNodeId] = useState<string | null>(null);
+  const [highlightedPathIds, setHighlightedPathIds] = useState<string[]>([]);
+  const [sparkline, setSparkline] = useState<{ clean: number; malicious: number }[]>([
+    { clean: 1, malicious: 0 },
+    { clean: 2, malicious: 1 },
+    { clean: 1, malicious: 0 },
+    { clean: 2, malicious: 1 },
+    { clean: 3, malicious: 1 },
+    { clean: 2, malicious: 0 },
+  ]);
+  const [packetsPerSec, setPacketsPerSec] = useState(0);
+  const prevTotalSentRef = useRef(0);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Manual Packet Launcher
+  const [pktSrcId, setPktSrcId] = useState<string>('n-att');
+  const [pktDstId, setPktDstId] = useState<string>('n-db');
+  const [pktProtocol, setPktProtocol] = useState<PacketProtocol>('SQLI');
+
+  // Custom ACL Draft & Port Draft
+  const [aclAction, setAclAction] = useState<'ALLOW' | 'DENY' | 'ALERT'>('DENY');
+  const [aclSrcIp, setAclSrcIp] = useState('203.0.113.50/32');
+  const [aclDstPort, setAclDstPort] = useState('5432');
+  const [aclProto, setAclProto] = useState<AclProtocol>('ANY');
+  const [newPortInput, setNewPortInput] = useState('');
+
+  // Device CLI State
+  const [cliInput, setCliInput] = useState('');
+  const [cliLogsByNode, setCliLogsByNode] = useState<Record<string, string[]>>({});
+
+  const selectedNode = useMemo(
+    () => simState.nodes.find((n) => n.id === selectedNodeId) || null,
+    [simState.nodes, selectedNodeId]
+  );
+
+  const selectedLink = useMemo(
+    () => simState.links.find((l) => l.id === selectedLinkId) || null,
+    [simState.links, selectedLinkId]
+  );
+
+  const selectedPacket = useMemo(
+    () =>
+      simState.packetHistory.find((p) => p.id === selectedPacketId) ||
+      simState.packetHistory[0] ||
+      null,
+    [simState.packetHistory, selectedPacketId]
+  );
+
+  const blastRadius = useMemo(() => {
+    if (!showBlastRadius || !selectedNodeId) return null;
+    return getReachableBlastRadius(simState.nodes, simState.links, selectedNodeId);
+  }, [showBlastRadius, selectedNodeId, simState.nodes, simState.links]);
+
+  const postureAudit = useMemo(() => computePostureScore(simState), [simState]);
+
+  // 1s NOC Telemetry Sparkline & Packets/sec Sampler
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const sentNow = simState.stats.totalSent;
+      const pps = Math.max(0, sentNow - prevTotalSentRef.current);
+      prevTotalSentRef.current = sentNow;
+      setPacketsPerSec(pps);
+      const recent = simState.packetHistory.slice(0, 8);
+      const clean = recent.filter((p) => p.protocol === 'HTTPS').length;
+      const malicious = recent.filter((p) => p.protocol !== 'HTTPS').length;
+      setSparkline((prev) => [...prev.slice(-11), { clean, malicious }]);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [simState.stats.totalSent, simState.packetHistory]);
+
+  const handleExportTopology = () => {
+    const payload = JSON.stringify(
+      {
+        version: 'cybersim-topology-v1',
+        exportedAt: new Date().toISOString(),
+        presetId: simState.presetId,
+        nodes: simState.nodes,
+        links: simState.links,
+      },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `cybersim-topology-${simState.presetId}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportTopology = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '{}'));
+        if (Array.isArray(parsed.nodes) && Array.isArray(parsed.links)) {
+          pushUndo(simState);
+          setSimState((prev) => ({
+            ...prev,
+            presetId: parsed.presetId || prev.presetId,
+            nodes: parsed.nodes,
+            links: parsed.links,
+            packets: [],
+          }));
+          setSelectedNodeId(parsed.nodes[0]?.id || null);
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleFocusSiemAlert = (sourceNodeId: string, pathNodeIds?: string[]) => {
+    setSelectedNodeId(sourceNodeId);
+    setAlertPulseNodeId(sourceNodeId);
+    setHighlightedPathIds(pathNodeIds || []);
+    setTimeout(() => {
+      setAlertPulseNodeId(null);
+      setHighlightedPathIds([]);
+    }, 3000);
+  };
+
+  const handleHighlightTarget = useCallback((target: GuideHighlightTarget) => {
+    if (target === 'drawer-config') setDrawerTab('config');
+    if (target === 'drawer-sniffer') setDrawerTab('sniffer');
+    setHighlightedSection(target);
+    setTimeout(() => setHighlightedSection(null), 2200);
+  }, []);
+
+  const pushUndo = useCallback((snapshot: NetworkSimulationState) => {
+    setUndoStack((prev) => [snapshot, ...prev].slice(0, 30));
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const [latest, ...rest] = prev;
+      setSimState(latest);
+      return rest;
+    });
+  }, []);
+
+  const snapVal = useCallback(
+    (v: number) => (snapToGrid ? Math.round(v / 20) * 20 : Math.round(v)),
+    [snapToGrid]
+  );
+
+  const screenToWorld = useCallback((clientX: number, clientY: number) => {
+    const rect = canvasViewportRef.current?.getBoundingClientRect();
+    const { zoom: z, pan: p } = zoomPanRef.current;
+    if (!rect) return { x: 100, y: 100 };
+    return {
+      x: (clientX - rect.left - p.x) / z,
+      y: (clientY - rect.top - p.y) / z,
+    };
+  }, []);
+
+  // Native non-passive wheel listener on canvasViewportRef so outer page never scrolls
+  useEffect(() => {
+    const el = canvasViewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+      const { zoom: curZoom, pan: curPan } = zoomPanRef.current;
+      const worldX = (mouseX - curPan.x) / curZoom;
+      const worldY = (mouseY - curPan.y) / curZoom;
+      const delta = e.deltaY > 0 ? -0.1 : 0.1;
+      const nextZoom = Math.min(2.0, Math.max(0.4, Number((curZoom + delta).toFixed(2))));
+      setZoom(nextZoom);
+      setPan({
+        x: mouseX - worldX * nextZoom,
+        y: mouseY - worldY * nextZoom,
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Keyboard Shortcuts: Spacebar Pan, Delete/Backspace Removal, Ctrl+Z Undo
+  useEffect(() => {
+    const isTyping = () => {
+      const tag = document.activeElement?.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space' && !isTyping()) {
+        e.preventDefault();
+        setSpacePressed(true);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !isTyping()) {
+        e.preventDefault();
+        handleUndo();
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping()) {
+        if (selectedLinkId) {
+          e.preventDefault();
+          pushUndo(simState);
+          setSimState((prev) => removeLink(prev, selectedLinkId));
+          setSelectedLinkId(null);
+        } else if (selectedNodeId) {
+          e.preventDefault();
+          pushUndo(simState);
+          setSimState((prev) => removeNodeCascade(prev, selectedNodeId));
+          setSelectedNodeId(null);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') setSpacePressed(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [selectedLinkId, selectedNodeId, simState, handleUndo, pushUndo]);
+
+  // Simulation Ticker
+  useEffect(() => {
+    if (!isPlaying) return;
+    const timer = setInterval(() => {
+      setSimState((prev) => {
+        if (prev.packets.length === 0) return prev;
+        const next = stepSimulation(prev, 3.2 * speed);
+        const newlyBlocked = next.packetHistory.find(
+          (p) =>
+            p.verdict === 'blocked' &&
+            prev.packetHistory.find((old) => old.id === p.id)?.verdict === 'in-flight'
+        );
+        if (newlyBlocked?.blockedByNodeId) {
+          setBlockedPulseNodeId(newlyBlocked.blockedByNodeId);
+          setTimeout(() => setBlockedPulseNodeId(null), 650);
+        }
+        return next;
+      });
+    }, 60);
+    return () => clearInterval(timer);
+  }, [isPlaying, speed]);
+
+  // Auto-Traffic Generator
+  useEffect(() => {
+    if (!autoTraffic || !isPlaying) return;
+    const timer = setInterval(() => {
+      setSimState((prev) => {
+        const src = prev.nodes.find((n) => n.type === 'attacker') || prev.nodes[0];
+        const targets = prev.nodes.filter(
+          (n) => n.type === 'web-server' || n.type === 'database'
+        );
+        if (!src || targets.length === 0) return prev;
+        const dst = targets[Math.floor(Math.random() * targets.length)];
+        const pool: PacketProtocol[] = [
+          'HTTPS',
+          'HTTPS',
+          'SQLI',
+          'XSS',
+          'SSRF',
+          'C2_BEACON',
+          'DNS_TUNNEL',
+        ];
+        const proto = pool[Math.floor(Math.random() * pool.length)];
+        return spawnPacket(prev, { srcNodeId: src.id, dstNodeId: dst.id, protocol: proto });
+      });
+    }, 1800 / speed);
+    return () => clearInterval(timer);
+  }, [autoTraffic, isPlaying, speed]);
+
+  // Auto-place helper
+  const handleAutoPlaceEquipment = useCallback(
+    (eqType: HardwareType) => {
+      pushUndo(simState);
+      const count = simState.nodes.length;
+      const col = count % 4;
+      const row = Math.floor(count / 4);
+      const nx = snapVal(80 + col * 220);
+      const ny = snapVal(80 + row * 140);
+      const newNode = createHardwareNode(eqType, nx, ny);
+      setSimState((prev) => ({ ...prev, nodes: [...prev.nodes, newNode] }));
+      setSelectedNodeId(newNode.id);
+      setSelectedLinkId(null);
+    },
+    [simState, pushUndo, snapVal]
+  );
+
+  // Unified Global Pointer Move / Up (60fps rAF for node drag, pan, palette drag, and wiring)
+  useEffect(() => {
+    const handleMove = (e: PointerEvent) => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        if (isPanning) {
+          setPan({
+            x: panStartRef.current.origX + (e.clientX - panStartRef.current.x),
+            y: panStartRef.current.origY + (e.clientY - panStartRef.current.y),
+          });
+        } else if (draggingNodeId) {
+          if (!dragSnapshotTakenRef.current) {
+            dragSnapshotTakenRef.current = true;
+            setUndoStack((prev) => [simState, ...prev].slice(0, 30));
+          }
+          const w = screenToWorld(e.clientX, e.clientY);
+          const nx = snapVal(w.x - nodeDragOffsetRef.current.dx);
+          const ny = snapVal(w.y - nodeDragOffsetRef.current.dy);
+          setSimState((prev) => ({
+            ...prev,
+            nodes: prev.nodes.map((n) => (n.id === draggingNodeId ? { ...n, x: nx, y: ny } : n)),
+          }));
+        } else if (wiringFrom) {
+          setWiringCursor(screenToWorld(e.clientX, e.clientY));
+        } else if (paletteDrag) {
+          const dist = Math.hypot(e.clientX - paletteDrag.startX, e.clientY - paletteDrag.startY);
+          setPaletteDrag((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                  active: prev.active || dist > 6,
+                }
+              : null
+          );
+        }
+      });
+    };
+
+    const handleUp = (e: PointerEvent) => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      if (paletteDrag) {
+        if (!paletteDrag.active) {
+          handleAutoPlaceEquipment(paletteDrag.type);
+        } else {
+          const rect = canvasViewportRef.current?.getBoundingClientRect();
+          if (
+            rect &&
+            e.clientX >= rect.left &&
+            e.clientX <= rect.right &&
+            e.clientY >= rect.top &&
+            e.clientY <= rect.bottom
+          ) {
+            const w = screenToWorld(e.clientX, e.clientY);
+            const nx = snapVal(w.x - NODE_WIDTH / 2);
+            const ny = snapVal(w.y - NODE_HEIGHT / 2);
+            pushUndo(simState);
+            const newNode = createHardwareNode(paletteDrag.type, nx, ny);
+            setSimState((prev) => ({ ...prev, nodes: [...prev.nodes, newNode] }));
+            setSelectedNodeId(newNode.id);
+            setSelectedLinkId(null);
+          }
+        }
+        setPaletteDrag(null);
+      }
+
+      setIsPanning(false);
+      setDraggingNodeId(null);
+      dragSnapshotTakenRef.current = false;
+      setWiringFrom(null);
+      setWiringCursor(null);
+    };
+
+    if (isPanning || draggingNodeId || wiringFrom || paletteDrag) {
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp);
+    }
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+  }, [
+    isPanning,
+    draggingNodeId,
+    wiringFrom,
+    paletteDrag,
+    screenToWorld,
+    snapVal,
+    simState,
+    pushUndo,
+    handleAutoPlaceEquipment,
+  ]);
+
+  const handleCompleteWire = (dstNodeId: string, dstPort: string) => {
+    if (!wiringFrom || wiringFrom.nodeId === dstNodeId) return;
+    const exists = simState.links.some(
+      (l) =>
+        (l.srcNodeId === wiringFrom.nodeId && l.dstNodeId === dstNodeId) ||
+        (l.srcNodeId === dstNodeId && l.dstNodeId === wiringFrom.nodeId)
+    );
+    if (exists) return;
+    pushUndo(simState);
+    const newLink: NetworkLink = {
+      id: `link-${Date.now().toString(36)}`,
+      srcNodeId: wiringFrom.nodeId,
+      srcPort: wiringFrom.port,
+      dstNodeId,
+      dstPort,
+      medium: linkMedium,
+      bandwidth: linkMedium === 'ethernet' ? '1Gbps' : '10Gbps',
+      latencyMs: linkMedium === 'fiber' ? 1 : 3,
+    };
+    setSimState((prev) => ({ ...prev, links: [...prev.links, newLink] }));
+    setWiringFrom(null);
+    setWiringCursor(null);
+  };
+
+  const handlePresetChange = (presetId: TopologyPresetId) => {
+    pushUndo(simState);
+    const next = createInitialTopology(presetId);
+    setSimState(next);
+    setSelectedNodeId(next.nodes[0]?.id || null);
+    setSelectedLinkId(null);
+    setPktSrcId(next.nodes.find((n) => n.type === 'attacker')?.id || next.nodes[0]?.id || '');
+    setPktDstId(
+      next.nodes.find((n) => n.type === 'database')?.id ||
+        next.nodes[next.nodes.length - 1]?.id ||
+        ''
+    );
+  };
+
+  const handleFitView = () => {
+    if (simState.nodes.length === 0 || !canvasViewportRef.current) {
+      setZoom(1);
+      setPan({ x: 24, y: 24 });
+      return;
+    }
+    const rect = canvasViewportRef.current.getBoundingClientRect();
+    const minX = Math.min(...simState.nodes.map((n) => n.x));
+    const minY = Math.min(...simState.nodes.map((n) => n.y));
+    const maxX = Math.max(...simState.nodes.map((n) => n.x + NODE_WIDTH));
+    const maxY = Math.max(...simState.nodes.map((n) => n.y + NODE_HEIGHT));
+    const contentW = Math.max(200, maxX - minX + 80);
+    const contentH = Math.max(160, maxY - minY + 80);
+    const nextZoom = Math.min(
+      1.3,
+      Math.max(0.4, Number(Math.min(rect.width / contentW, rect.height / contentH).toFixed(2)))
+    );
+    setZoom(nextZoom);
+    setPan({
+      x: (rect.width - (maxX - minX) * nextZoom) / 2 - minX * nextZoom,
+      y: (rect.height - (maxY - minY) * nextZoom) / 2 - minY * nextZoom,
+    });
+  };
+
+  const handleDeleteNode = (nodeId: string) => {
+    pushUndo(simState);
+    setSimState((prev) => removeNodeCascade(prev, nodeId));
+    if (selectedNodeId === nodeId) setSelectedNodeId(null);
+    setContextMenu(null);
+  };
+
+  const handleDuplicateNode = (nodeId: string) => {
+    pushUndo(simState);
+    const { nextState, newNode } = duplicateNode(simState, nodeId);
+    setSimState(nextState);
+    if (newNode) setSelectedNodeId(newNode.id);
+    setContextMenu(null);
+  };
+
+  const handleToggleQuarantine = (nodeId: string) => {
+    const target = simState.nodes.find((n) => n.id === nodeId);
+    if (!target) return;
+    pushUndo(simState);
+    setSimState((prev) =>
+      updateNodeProperties(prev, nodeId, {
+        policies: { ...target.policies, quarantineHost: !target.policies.quarantineHost },
+      })
+    );
+    setContextMenu(null);
+  };
+
+  const handleDeleteLink = (linkId: string) => {
+    pushUndo(simState);
+    setSimState((prev) => removeLink(prev, linkId));
+    if (selectedLinkId === linkId) setSelectedLinkId(null);
+    setContextMenu(null);
+  };
+
+  const handleClearCanvas = () => {
+    if (!confirmClear) {
+      setConfirmClear(true);
+      setTimeout(() => setConfirmClear(false), 3000);
+      return;
+    }
+    pushUndo(simState);
+    setSimState((prev) => ({ ...prev, nodes: [], links: [], packets: [] }));
+    setSelectedNodeId(null);
+    setSelectedLinkId(null);
+    setConfirmClear(false);
+  };
+
+  const handleSendManualPacket = () => {
+    setSimState((prev) =>
+      spawnPacket(prev, {
+        srcNodeId: pktSrcId,
+        dstNodeId: pktDstId,
+        protocol: pktProtocol,
+      })
+    );
+  };
+
+  const handleCliSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedNode || !cliInput.trim()) return;
+    const cmd = cliInput.trim();
+    setCliInput('');
+    if (cmd.toLowerCase() === 'clear') {
+      setCliLogsByNode((prev) => ({ ...prev, [selectedNode.id]: [] }));
+      return;
+    }
+    const res = runDeviceCliCommand(simState, selectedNode.id, cmd);
+    if (res.nextState) setSimState(res.nextState);
+    setCliLogsByNode((prev) => ({
+      ...prev,
+      [selectedNode.id]: [
+        ...(prev[selectedNode.id] || [`${selectedNode.hostname}> type 'help' for commands`]),
+        `$ ${cmd}`,
+        ...res.output,
+      ].slice(-60),
+    }));
+  };
+
+  const updateSelectedNode = (updater: (n: NetworkNode) => NetworkNode) => {
+    if (!selectedNode) return;
+    setSimState((prev) => ({
+      ...prev,
+      nodes: prev.nodes.map((n) => (n.id === selectedNode.id ? updater(n) : n)),
+    }));
+  };
+
+  const moveAclRule = (idx: number, dir: -1 | 1) => {
+    if (!selectedNode) return;
+    const rules = [...selectedNode.policies.customAclRules];
+    const targetIdx = idx + dir;
+    if (targetIdx < 0 || targetIdx >= rules.length) return;
+    [rules[idx], rules[targetIdx]] = [rules[targetIdx], rules[idx]];
+    updateSelectedNode((n) => ({
+      ...n,
+      policies: { ...n.policies, customAclRules: rules },
+    }));
+  };
+
+  const nodeCenter = (n: NetworkNode) => ({
+    x: n.x + NODE_WIDTH / 2,
+    y: n.y + NODE_HEIGHT / 2,
+  });
+
+  const getPacketPosition = (pkt: NetworkPacket) => {
+    const totalHops = Math.max(1, pkt.pathNodeIds.length - 1);
+    const scaled = (pkt.progress / 100) * totalHops;
+    const idx = Math.min(totalHops - 1, Math.floor(scaled));
+    const localT = scaled - idx;
+    const a = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx]);
+    const b = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx + 1]);
+    if (!a || !b) return null;
+    const ca = nodeCenter(a);
+    const cb = nodeCenter(b);
+    return {
+      x: ca.x + (cb.x - ca.x) * localT,
+      y: ca.y + (cb.y - ca.y) * localT,
+    };
+  };
+
+  // Palette Drag Placement Silhouette in Canvas World Coordinates
+  const paletteSilhouette = useMemo(() => {
+    if (!paletteDrag?.active || !canvasViewportRef.current) return null;
+    const rect = canvasViewportRef.current.getBoundingClientRect();
+    if (
+      paletteDrag.clientX < rect.left ||
+      paletteDrag.clientX > rect.right ||
+      paletteDrag.clientY < rect.top ||
+      paletteDrag.clientY > rect.bottom
+    ) {
+      return null;
+    }
+    const w = screenToWorld(paletteDrag.clientX, paletteDrag.clientY);
+    return {
+      x: snapVal(w.x - NODE_WIDTH / 2),
+      y: snapVal(w.y - NODE_HEIGHT / 2),
+      type: paletteDrag.type,
+      name: paletteDrag.name,
+    };
+  }, [paletteDrag, screenToWorld, snapVal]);
+
+  return (
+    <div className="space-y-4">
+      <TopologyGuideDrawer
+        isOpen={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onPlaceEquipment={(eqType) => {
+          handleAutoPlaceEquipment(eqType);
+        }}
+        onHighlightTarget={handleHighlightTarget}
+      />
+
+      {/* Top Toolbar */}
+      <div
+        className={`p-3 rounded-xl bg-cyber-panel border flex flex-wrap items-center justify-between gap-2.5 transition-all ${
+          highlightedSection === 'controls'
+            ? 'border-cyan-400 ring-2 ring-cyan-400/40'
+            : 'border-cyber-border'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={simState.presetId}
+            onChange={(e) => handlePresetChange(e.target.value as TopologyPresetId)}
+            className="px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-xs font-semibold text-white"
+          >
+            <option value="enterprise-dmz">Enterprise DMZ &amp; 3-Tier Web Stack</option>
+            <option value="zero-trust-cloud">Zero-Trust Microsegmented Cloud</option>
+            <option value="corporate-lan">Corporate LAN &amp; Lateral Pivot Lab</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setIsPlaying((p) => !p)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-white ${
+              isPlaying ? 'bg-amber-600 hover:bg-amber-500' : 'bg-defender hover:bg-defender/90'
+            }`}
+          >
+            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+            <span>{isPlaying ? 'Pause' : 'Play'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setSimState((prev) => stepSimulation(prev, 25))}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-xs font-semibold text-slate-200 hover:border-info light-pill"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+            <span>Step</span>
+          </button>
+
+          <div className="flex items-center rounded-lg bg-cyber-card border border-cyber-border p-0.5 text-[11px] font-mono">
+            {([0.5, 1, 2] as const).map((sp) => (
+              <button
+                key={sp}
+                type="button"
+                onClick={() => setSpeed(sp)}
+                className={`px-2 py-1 rounded ${
+                  speed === sp ? 'bg-info text-white light-pill-active' : 'text-slate-300'
+                }`}
+              >
+                {sp}x
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setAutoTraffic((a) => !a)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+              autoTraffic
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                : 'bg-cyber-card border-cyber-border text-slate-300 light-pill'
+            }`}
+          >
+            <Radio className={`w-3.5 h-3.5 ${autoTraffic ? 'animate-pulse' : ''}`} />
+            <span>Auto-Traffic</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleUndo}
+            disabled={undoStack.length === 0}
+            title="Undo Last Action (Ctrl+Z)"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-xs font-semibold text-slate-200 hover:border-info disabled:opacity-40 light-pill"
+          >
+            <Undo2 className="w-3.5 h-3.5" />
+            <span>Undo</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleClearCanvas}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${
+              confirmClear
+                ? 'bg-attacker text-white border-attacker'
+                : 'bg-cyber-card border-cyber-border text-rose-300 hover:border-attacker light-pill'
+            }`}
+          >
+            <Eraser className="w-3.5 h-3.5" />
+            <span>{confirmClear ? 'Confirm Clear?' : 'Clear'}</span>
+          </button>
+        </div>
+
+        {/* Telemetry Counters + Reset */}
+        <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+          <span className="px-2 py-1 rounded bg-cyber-card border border-cyber-border text-slate-300">
+            Sent: <strong className="text-white">{simState.stats.totalSent}</strong>
+          </span>
+          <span className="px-2 py-1 rounded bg-cyber-card border border-cyber-border text-emerald-300">
+            Delivered: <strong>{simState.stats.delivered}</strong>
+          </span>
+          <span className="px-2 py-1 rounded bg-cyber-card border border-cyber-border text-cyan-300">
+            Blocked: <strong>{simState.stats.blocked}</strong>
+          </span>
+          <span className="px-2 py-1 rounded bg-cyber-card border border-cyber-border text-rose-300">
+            Impacts: <strong>{simState.stats.alerted}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => handlePresetChange(simState.presetId)}
+            title="Reset Preset Topology"
+            className="p-1.5 rounded-lg bg-cyber-card border border-cyber-border text-slate-300 hover:text-white light-pill"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={handleExportTopology}
+            title="Export Topology JSON"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-slate-200 hover:border-info font-sans text-xs font-semibold light-pill"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export JSON</span>
+          </button>
+          <input
+            ref={importFileRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={handleImportTopology}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => importFileRef.current?.click()}
+            title="Import Topology JSON"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-slate-200 hover:border-info font-sans text-xs font-semibold light-pill"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>Import</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info/15 border border-info/40 text-info hover:bg-info/25 font-sans font-bold text-xs transition-all"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Range Guide &amp; Hardware Docs</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Live NOC Telemetry Strip & Architecture Posture Score */}
+      <div className="rounded-xl bg-cyber-panel border border-cyber-border overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setNocStripOpen((o) => !o)}
+          className="w-full px-4 py-2 bg-cyber-card/70 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <div className="flex items-center gap-3 font-mono">
+            <span className="font-bold text-info">NOC LIVE TELEMETRY</span>
+            <span className="text-slate-300">
+              Throughput: <strong className="text-white">{packetsPerSec} pkt/s</strong>
+            </span>
+            <span className="text-cyan-300">
+              Blocked Exploits: <strong>{simState.stats.blocked}</strong>
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-bold ${
+                postureAudit.score >= 85
+                  ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                  : postureAudit.score >= 60
+                    ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                    : 'bg-rose-500/20 border-rose-400/40 text-rose-300'
+              }`}
+            >
+              Architecture Posture: {postureAudit.score}% ({postureAudit.grade})
+            </span>
+          </div>
+          <span className="text-slate-400">
+            {nocStripOpen ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </span>
+        </button>
+
+        {nocStripOpen && (
+          <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-4 border-t border-cyber-border/70 text-xs">
+            <div className="flex items-center gap-3">
+              <div className="text-[10px] font-mono text-slate-400">
+                <div>Clean vs. Malicious Sparkline</div>
+                <div className="flex items-center gap-2 mt-0.5">
+                  <span className="text-emerald-400">● Clean</span>
+                  <span className="text-rose-400">● Malicious</span>
+                </div>
+              </div>
+              <svg viewBox="0 0 180 36" className="w-44 h-9 bg-cyber-card rounded-lg border border-cyber-border p-1">
+                <polyline
+                  fill="none"
+                  stroke="#34d399"
+                  strokeWidth="2"
+                  points={sparkline
+                    .map((pt, i) => `${i * 15},${30 - Math.min(26, pt.clean * 4)}`)
+                    .join(' ')}
+                />
+                <polyline
+                  fill="none"
+                  stroke="#fb7185"
+                  strokeWidth="2"
+                  points={sparkline
+                    .map((pt, i) => `${i * 15},${30 - Math.min(26, pt.malicious * 4)}`)
+                    .join(' ')}
+                />
+              </svg>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+              {postureAudit.findings.length === 0 ? (
+                <span className="text-emerald-300">
+                  All perimeter, WAF, and SIEM segmentation checks passed.
+                </span>
+              ) : (
+                postureAudit.findings.slice(0, 2).map((f, i) => (
+                  <span
+                    key={i}
+                    className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 text-amber-300"
+                  >
+                    {f}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Packet Injection Bar */}
+      <div className="p-2.5 rounded-xl bg-cyber-panel border border-cyber-border flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-mono font-bold text-info text-[11px] px-1">PDU INJECTOR:</span>
+        <select
+          value={pktSrcId}
+          onChange={(e) => setPktSrcId(e.target.value)}
+          className="px-2.5 py-1 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono text-[11px]"
+        >
+          {simState.nodes.map((n) => (
+            <option key={n.id} value={n.id}>
+              Src: {n.hostname} ({n.ip})
+            </option>
+          ))}
+        </select>
+        <span className="text-slate-400">→</span>
+        <select
+          value={pktDstId}
+          onChange={(e) => setPktDstId(e.target.value)}
+          className="px-2.5 py-1 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono text-[11px]"
+        >
+          {simState.nodes.map((n) => (
+            <option key={n.id} value={n.id}>
+              Dst: {n.hostname} ({n.ip})
+            </option>
+          ))}
+        </select>
+        <select
+          value={pktProtocol}
+          onChange={(e) => setPktProtocol(e.target.value as PacketProtocol)}
+          className="px-2.5 py-1 rounded-lg bg-cyber-card border border-cyber-border text-amber-300 font-mono text-[11px]"
+        >
+          {PROTOCOLS.map((pr) => (
+            <option key={pr} value={pr}>
+              {pr} (:{PROTOCOL_PRESETS[pr].dstPort})
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={handleSendManualPacket}
+          disabled={simState.nodes.length < 2}
+          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-attacker text-white font-bold hover:bg-attacker/90 disabled:opacity-40"
+        >
+          <Send className="w-3.5 h-3.5" />
+          <span>Send Packet</span>
+        </button>
+
+        <div className="ml-auto flex items-center gap-1.5 text-[11px]">
+          <Cable className="w-3.5 h-3.5 text-info" />
+          <span className="text-slate-400 font-mono">Cable:</span>
+          <select
+            value={linkMedium}
+            onChange={(e) => setLinkMedium(e.target.value as LinkMedium)}
+            className="px-2 py-1 rounded bg-cyber-card border border-cyber-border text-white font-mono text-[11px]"
+          >
+            <option value="fiber">Fiber (10G)</option>
+            <option value="ethernet">Ethernet (1G)</option>
+            <option value="encrypted-vpn">IPsec VPN</option>
+          </select>
+        </div>
+      </div>
+
+      {/* Main Workbench: Left Equipment Palette + Infinite Pan/Zoom Canvas */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left Palette (Unified Pointer Drag) */}
+        <div className="lg:col-span-3 p-3 rounded-xl bg-cyber-panel border border-cyber-border space-y-3 max-h-[540px] overflow-y-auto select-none">
+          <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-info">
+            Hardware Equipment Palette
+          </div>
+          <p className="text-[11px] text-slate-400 leading-snug">
+            Drag onto canvas for exact placement, or click to auto-place. Drag port pills to wire cables.
+          </p>
+
+          {CATEGORIES.map((cat) => (
+            <div key={cat} className="space-y-1.5">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 border-b border-cyber-border/70 pb-1">
+                {cat}
+              </div>
+              <div className="space-y-1.5">
+                {EQUIPMENT_CATALOG.filter((item) => item.category === cat).map((item) => (
+                  <div
+                    key={item.type}
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.preventDefault();
+                      setPaletteDrag({
+                        type: item.type,
+                        name: item.name,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        clientX: e.clientX,
+                        clientY: e.clientY,
+                        active: false,
+                      });
+                    }}
+                    className="p-2 rounded-lg bg-cyber-card border border-cyber-border hover:border-info cursor-grab active:cursor-grabbing flex items-center gap-2.5 transition-all light-subpanel"
+                  >
+                    <HardwareNodeSvg type={item.type} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">{item.name}</div>
+                      <div className="text-[10px] font-mono text-slate-400 truncate">{item.model}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Right Interactive Canvas */}
+        <div className="lg:col-span-9 relative rounded-xl bg-cyber-panel border border-cyber-border overflow-hidden h-[540px]">
+          {/* Floating Canvas HUD Pill */}
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-cyber-card/95 backdrop-blur px-2.5 py-1 rounded-xl border border-cyber-border text-[11px] font-mono shadow-lg">
+            <button
+              type="button"
+              onClick={() => setSnapToGrid((s) => !s)}
+              className={`px-2 py-0.5 rounded-md ${
+                snapToGrid ? 'bg-info text-white' : 'text-slate-300 hover:text-white'
+              }`}
+              title="Toggle 20px Snap-to-Grid"
+            >
+              <Grid className="w-3.5 h-3.5 inline mr-1" />
+              20px
+            </button>
+            <div className="h-3.5 w-px bg-cyber-border mx-0.5" />
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+              className="p-1 text-slate-300 hover:text-white"
+              title="Zoom Out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 24, y: 24 });
+              }}
+              className="px-1.5 py-0.5 rounded text-slate-200 hover:bg-cyber-panel"
+              title="Reset to 100%"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
+              className="p-1 text-slate-300 hover:text-white"
+              title="Zoom In"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleFitView}
+              className="p-1 text-slate-300 hover:text-white"
+              title="Fit to Screen"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+            <div className="h-3.5 w-px bg-cyber-border mx-0.5" />
+            <button
+              type="button"
+              onClick={() => setShowLinkTelemetry((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                showLinkTelemetry ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/50' : 'text-slate-300 hover:text-white'
+              }`}
+              title="Toggle Link Load & Latency Overlay"
+            >
+              <Gauge className="w-3.5 h-3.5" />
+              <span>Links</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBlastRadius((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                showBlastRadius ? 'bg-amber-500/25 text-amber-200 border border-amber-400/50' : 'text-slate-300 hover:text-white'
+              }`}
+              title="Toggle Blast-Radius & Exposure Analyzer"
+            >
+              <Flame className="w-3.5 h-3.5" />
+              <span>Blast</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowZoneFrames((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                showZoneFrames ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50' : 'text-slate-300 hover:text-white'
+              }`}
+              title="Toggle Security Zone Grouping Frames"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              <span>Zones</span>
+            </button>
+          </div>
+
+          {/* Blast-Radius Summary Banner */}
+          {showBlastRadius && blastRadius && selectedNode && (
+            <div className="absolute bottom-3 left-3 z-20 max-w-md px-3 py-2 rounded-xl bg-cyber-card/95 border border-amber-400/50 text-[11px] font-mono shadow-lg space-y-0.5">
+              <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                <Flame className="w-3.5 h-3.5" />
+                <span>Blast-Radius from {selectedNode.hostname}</span>
+              </div>
+              <div className="text-slate-200">
+                Reachable Nodes: <strong>{blastRadius.reachableNodeIds.length}</strong> | Exposed Ports:{' '}
+                <span className="text-rose-300">
+                  {blastRadius.exposedPorts.length > 0 ? blastRadius.exposedPorts.join(', ') : 'None'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Selected Link Disconnect Pill */}
+          {selectedLink && (
+            <div className="absolute top-3 left-3 z-20 flex items-center gap-2 bg-cyber-card/95 px-3 py-1.5 rounded-xl border border-cyan-400/50 text-xs font-mono shadow-lg">
+              <span className="text-cyan-300">
+                Link: {selectedLink.srcPort} ↔ {selectedLink.dstPort} ({selectedLink.medium})
+              </span>
+              <button
+                type="button"
+                onClick={() => handleDeleteLink(selectedLink.id)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-attacker text-white text-[11px] font-bold"
+              >
+                <Unlink className="w-3 h-3" />
+                <span>Disconnect Cable</span>
+              </button>
+            </div>
+          )}
+
+          <div
+            ref={canvasViewportRef}
+            onPointerDown={(e) => {
+              setContextMenu(null);
+              const isMiddle = e.button === 1;
+              const isEmptyBg = e.target === e.currentTarget && e.button === 0;
+              if (isMiddle || spacePressed || isEmptyBg) {
+                if (isMiddle) e.preventDefault();
+                if (isEmptyBg && !spacePressed) {
+                  setSelectedNodeId(null);
+                  setSelectedLinkId(null);
+                }
+                setIsPanning(true);
+                panStartRef.current = {
+                  x: e.clientX,
+                  y: e.clientY,
+                  origX: pan.x,
+                  origY: pan.y,
+                };
+              }
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+            className={`w-full h-full relative select-none ${
+              spacePressed || isPanning ? 'cursor-grabbing' : 'cursor-grab'
+            }`}
+            style={{
+              backgroundImage:
+                'radial-gradient(circle, rgba(148,163,184,0.22) 1px, transparent 1px)',
+              backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
+              backgroundPosition: `${pan.x}px ${pan.y}px`,
+            }}
+          >
+            {/* Transformed World Layer */}
+            <div
+              style={{
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                transformOrigin: '0 0',
+              }}
+              className="absolute inset-0 pointer-events-none"
+            >
+              {/* Security Zone Grouping Frames */}
+              {showZoneFrames &&
+                (['External WAN', 'DMZ', 'Internal LAN', 'Restricted Vault'] as const).map((zone) => {
+                  const zoneNodes = simState.nodes.filter(
+                    (n) => (n.securityZone || 'DMZ') === zone
+                  );
+                  if (zoneNodes.length === 0) return null;
+                  const minX = Math.min(...zoneNodes.map((n) => n.x)) - 22;
+                  const minY = Math.min(...zoneNodes.map((n) => n.y)) - 28;
+                  const maxX = Math.max(...zoneNodes.map((n) => n.x + NODE_WIDTH)) + 22;
+                  const maxY = Math.max(...zoneNodes.map((n) => n.y + NODE_HEIGHT)) + 20;
+                  const zoneStyle =
+                    zone === 'External WAN'
+                      ? 'border-rose-500/35 bg-rose-500/5 text-rose-300'
+                      : zone === 'DMZ'
+                        ? 'border-amber-500/35 bg-amber-500/5 text-amber-300'
+                        : zone === 'Restricted Vault'
+                          ? 'border-purple-500/35 bg-purple-500/5 text-purple-300'
+                          : 'border-cyan-500/35 bg-cyan-500/5 text-cyan-300';
+                  return (
+                    <div
+                      key={zone}
+                      style={{
+                        left: minX,
+                        top: minY,
+                        width: maxX - minX,
+                        height: maxY - minY,
+                      }}
+                      className={`absolute rounded-2xl border border-dashed pointer-events-none ${zoneStyle}`}
+                    >
+                      <span className="px-2 py-0.5 text-[9px] font-mono font-bold uppercase tracking-wider">
+                        {zone}
+                      </span>
+                    </div>
+                  );
+                })}
+
+              {/* SVG Links & Animated Packets */}
+              <svg className="overflow-visible w-[2400px] h-[1600px] pointer-events-none">
+                {simState.links.map((link) => {
+                  const s = simState.nodes.find((n) => n.id === link.srcNodeId);
+                  const d = simState.nodes.find((n) => n.id === link.dstNodeId);
+                  if (!s || !d) return null;
+                  const cs = nodeCenter(s);
+                  const cd = nodeCenter(d);
+                  const isLinkSelected = link.id === selectedLinkId;
+                  const isAlertPath =
+                    highlightedPathIds.includes(link.srcNodeId) &&
+                    highlightedPathIds.includes(link.dstNodeId);
+                  const stroke = isAlertPath
+                    ? '#f43f5e'
+                    : isLinkSelected
+                      ? '#22d3ee'
+                      : link.medium === 'fiber'
+                        ? '#38bdf8'
+                        : link.medium === 'encrypted-vpn'
+                          ? '#a855f7'
+                          : '#64748b';
+                  const mx = (cs.x + cd.x) / 2;
+                  const my = (cs.y + cd.y) / 2;
+                  const pathD = `M ${cs.x} ${cs.y} C ${mx} ${cs.y}, ${mx} ${cd.y}, ${cd.x} ${cd.y}`;
+
+                  return (
+                    <g key={link.id} className="pointer-events-auto cursor-pointer">
+                      {/* Wide invisible hit target for easy clicking / right-clicking */}
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke="transparent"
+                        strokeWidth="14"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedLinkId(link.id);
+                          setSelectedNodeId(null);
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          const rect = canvasViewportRef.current?.getBoundingClientRect();
+                          setSelectedLinkId(link.id);
+                          setContextMenu({
+                            x: e.clientX - (rect?.left || 0),
+                            y: e.clientY - (rect?.top || 0),
+                            kind: 'link',
+                            targetId: link.id,
+                          });
+                        }}
+                      />
+                      <path
+                        d={pathD}
+                        fill="none"
+                        stroke={stroke}
+                        strokeWidth={isLinkSelected ? 4 : 2.5}
+                        strokeDasharray={link.medium === 'encrypted-vpn' ? '6 4' : undefined}
+                        strokeOpacity={isLinkSelected ? 1 : 0.78}
+                        className="pointer-events-none"
+                      />
+                      <rect
+                        x={mx - 36}
+                        y={my - 9}
+                        width="72"
+                        height="18"
+                        rx="4"
+                        fill="#0f172a"
+                        stroke={stroke}
+                        strokeOpacity="0.7"
+                        className="pointer-events-none"
+                      />
+                      <text
+                        x={mx}
+                        y={my + 3}
+                        textAnchor="middle"
+                        fill="#cbd5e1"
+                        fontSize="8.5"
+                        fontFamily="monospace"
+                        className="pointer-events-none"
+                      >
+                        {link.srcPort}↔{link.dstPort}
+                      </text>
+                      {showLinkTelemetry && (() => {
+                        const ls = simState.linkStats?.[link.id];
+                        const mbps = ls?.mbps ?? 0;
+                        const dropped = ls?.dropped ?? 0;
+                        return (
+                          <g className="pointer-events-none">
+                            <rect
+                              x={mx - 48}
+                              y={my + 11}
+                              width="96"
+                              height="15"
+                              rx="4"
+                              fill="#020617"
+                              stroke={dropped > 0 ? '#f43f5e' : '#06b6d4'}
+                              strokeOpacity="0.8"
+                            />
+                            <text
+                              x={mx}
+                              y={my + 21}
+                              textAnchor="middle"
+                              fill={dropped > 0 ? '#fda4af' : '#67e8f9'}
+                              fontSize="8"
+                              fontFamily="monospace"
+                            >
+                              {mbps}Mbps • {link.latencyMs}ms{dropped > 0 ? ` • ${dropped}drop` : ''}
+                            </text>
+                          </g>
+                        );
+                      })()}
+                    </g>
+                  );
+                })}
+
+                {/* Live Cable Drag Preview */}
+                {wiringFrom && wiringCursor && (
+                  <line
+                    x1={wiringFrom.x}
+                    y1={wiringFrom.y}
+                    x2={wiringCursor.x}
+                    y2={wiringCursor.y}
+                    stroke="#22d3ee"
+                    strokeWidth="2.5"
+                    strokeDasharray="5 4"
+                  />
+                )}
+
+                {/* Animated In-Flight Packets */}
+                {simState.packets.map((pkt) => {
+                  const pos = getPacketPosition(pkt);
+                  if (!pos) return null;
+                  const isBenign = pkt.protocol === 'HTTPS';
+                  const color = isBenign ? '#22c55e' : '#f43f5e';
+                  return (
+                    <g key={pkt.id} transform={`translate(${pos.x}, ${pos.y})`}>
+                      <circle r="11" fill={color} fillOpacity="0.22" />
+                      <circle r="5.5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
+                      <rect x="-24" y="-23" width="48" height="14" rx="3" fill="#0f172a" stroke={color} />
+                      <text
+                        x="0"
+                        y="-13"
+                        textAnchor="middle"
+                        fill="#f8fafc"
+                        fontSize="8"
+                        fontFamily="monospace"
+                        fontWeight="bold"
+                      >
+                        {pkt.protocol}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* Palette Drop Placement Silhouette */}
+              {paletteSilhouette && (
+                <div
+                  style={{
+                    left: paletteSilhouette.x,
+                    top: paletteSilhouette.y,
+                    width: NODE_WIDTH,
+                    height: NODE_HEIGHT,
+                  }}
+                  className="absolute rounded-xl border-2 border-dashed border-cyan-400 bg-cyan-500/15 flex flex-col items-center justify-center p-2 pointer-events-none"
+                >
+                  <div className="text-[11px] font-bold text-cyan-200 truncate">
+                    {paletteSilhouette.name}
+                  </div>
+                  <div className="text-[9px] font-mono text-cyan-300">
+                    ({Math.round(paletteSilhouette.x)}, {Math.round(paletteSilhouette.y)})
+                  </div>
+                </div>
+              )}
+
+              {/* Hardware Nodes */}
+              {simState.nodes.map((node) => {
+                const isSelected = node.id === selectedNode?.id;
+                const isAlertHighlighted =
+                  alertPulseNodeId === node.id || highlightedPathIds.includes(node.id);
+                const isBlastTarget = Boolean(
+                  showBlastRadius && blastRadius?.reachableNodeIds.includes(node.id)
+                );
+                const activeTraffic = simState.packets.some((p) => p.pathNodeIds.includes(node.id));
+                const center = nodeCenter(node);
+
+                return (
+                  <div
+                    key={node.id}
+                    style={{ left: node.x, top: node.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
+                    onPointerDown={(e) => {
+                      if (spacePressed || e.button === 1) return;
+                      e.stopPropagation();
+                      setContextMenu(null);
+                      setSelectedNodeId(node.id);
+                      setSelectedLinkId(null);
+                      if (e.button === 0 && editingNodeId !== node.id) {
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          // ignore in synthetic tests
+                        }
+                        const w = screenToWorld(e.clientX, e.clientY);
+                        nodeDragOffsetRef.current = { dx: w.x - node.x, dy: w.y - node.y };
+                        dragSnapshotTakenRef.current = false;
+                        setDraggingNodeId(node.id);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const rect = canvasViewportRef.current?.getBoundingClientRect();
+                      setSelectedNodeId(node.id);
+                      setContextMenu({
+                        x: e.clientX - (rect?.left || 0),
+                        y: e.clientY - (rect?.top || 0),
+                        kind: 'node',
+                        targetId: node.id,
+                      });
+                    }}
+                    className={`pointer-events-auto group absolute rounded-xl p-2 bg-cyber-card/95 border-2 transition-shadow cursor-move flex flex-col justify-between ${
+                      isAlertHighlighted
+                        ? 'border-rose-400 ring-4 ring-rose-500/40 animate-pulse'
+                        : isSelected
+                          ? 'border-info shadow-lg shadow-info/25'
+                        : isBlastTarget
+                          ? 'border-amber-400 ring-2 ring-amber-400/50 shadow-lg shadow-amber-500/20'
+                          : node.policies.quarantineHost
+                            ? 'border-amber-400 opacity-80'
+                            : node.compromised
+                              ? 'border-attacker'
+                              : 'border-cyber-border hover:border-info/60'
+                    }`}
+                  >
+                    {/* Floating Quick-Action Bar on Selected/Hovered Node */}
+                    <div
+                      className={`absolute -top-7 right-0 flex items-center gap-1 bg-cyber-card border border-cyber-border rounded-lg px-1.5 py-0.5 shadow-md transition-opacity ${
+                        isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        title="Duplicate Node"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDuplicateNode(node.id);
+                        }}
+                        className="p-0.5 text-slate-300 hover:text-info"
+                      >
+                        <Copy className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title={node.policies.quarantineHost ? 'Release Quarantine' : 'Isolate / Quarantine'}
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleToggleQuarantine(node.id);
+                        }}
+                        className={`p-0.5 ${
+                          node.policies.quarantineHost ? 'text-amber-400' : 'text-slate-300 hover:text-amber-300'
+                        }`}
+                      >
+                        <ShieldAlert className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        title="Delete Node (Del)"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteNode(node.id);
+                        }}
+                        className="p-0.5 text-slate-300 hover:text-rose-400"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <HardwareNodeSvg
+                        type={node.type}
+                        activeTraffic={activeTraffic}
+                        blockedPulse={blockedPulseNodeId === node.id}
+                        compromised={node.compromised}
+                      />
+                      <div className="min-w-0 flex-1">
+                        {editingNodeId === node.id ? (
+                          <input
+                            type="text"
+                            autoFocus
+                            value={editingHostname}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onChange={(e) => setEditingHostname(e.target.value)}
+                            onBlur={() => {
+                              if (editingHostname.trim()) {
+                                setSimState((prev) =>
+                                  updateNodeProperties(prev, node.id, {
+                                    hostname: editingHostname.trim(),
+                                  })
+                                );
+                              }
+                              setEditingNodeId(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                              if (e.key === 'Escape') setEditingNodeId(null);
+                            }}
+                            className="w-full px-1 py-0.5 rounded bg-cyber-panel border border-info text-[11px] font-bold text-white"
+                          />
+                        ) : (
+                          <div
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              setEditingNodeId(node.id);
+                              setEditingHostname(node.hostname);
+                            }}
+                            title="Double-click to rename"
+                            className="text-[11px] font-bold text-white truncate cursor-text"
+                          >
+                            {node.hostname}
+                          </div>
+                        )}
+                        <div className="text-[9.5px] font-mono text-info truncate">{node.ip}</div>
+                        <div className="mt-1 h-1 w-full rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            className={`h-full ${
+                              node.health > 70
+                                ? 'bg-emerald-400'
+                                : node.health > 40
+                                  ? 'bg-amber-400'
+                                  : 'bg-rose-500'
+                            }`}
+                            style={{ width: `${node.health}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Interactive Port Handles */}
+                    <div className="flex items-center justify-center gap-1 pt-1">
+                      {node.interfaces.slice(0, 4).map((portName) => (
+                        <button
+                          key={portName}
+                          type="button"
+                          title={`Drag or drop cable on ${portName}`}
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setWiringFrom({
+                              nodeId: node.id,
+                              port: portName,
+                              x: center.x,
+                              y: center.y,
+                            });
+                            setWiringCursor(center);
+                          }}
+                          onPointerUp={(e) => {
+                            if (wiringFrom && wiringFrom.nodeId !== node.id) {
+                              e.stopPropagation();
+                              handleCompleteWire(node.id, portName);
+                            }
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-cyber-panel border border-cyber-border hover:border-cyan-400 text-[8.5px] font-mono text-slate-300"
+                        >
+                          {portName}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Right-Click Context Menu */}
+            {contextMenu && (
+              <div
+                style={{ left: contextMenu.x, top: contextMenu.y }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute z-30 w-44 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
+              >
+                {contextMenu.kind === 'node' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const n = simState.nodes.find((x) => x.id === contextMenu.targetId);
+                        if (n) {
+                          setEditingNodeId(n.id);
+                          setEditingHostname(n.hostname);
+                        }
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
+                    >
+                      Rename Device
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateNode(contextMenu.targetId)}
+                      className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
+                    >
+                      Duplicate Node
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleQuarantine(contextMenu.targetId)}
+                      className="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-cyber-panel"
+                    >
+                      Toggle Quarantine
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNode(contextMenu.targetId)}
+                      className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-cyber-panel"
+                    >
+                      Delete Node
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteLink(contextMenu.targetId)}
+                    className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-cyber-panel"
+                  >
+                    Disconnect Cable
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Mini-Map Overlay */}
+          <div className="absolute bottom-3 right-3 z-20 w-36 h-24 rounded-lg bg-cyber-card/90 border border-cyber-border p-1.5 pointer-events-none">
+            <div className="text-[8px] font-mono text-slate-400 uppercase mb-0.5">Topology Map</div>
+            <svg viewBox="0 0 1100 450" className="w-full h-16">
+              {simState.links.map((l) => {
+                const s = simState.nodes.find((n) => n.id === l.srcNodeId);
+                const d = simState.nodes.find((n) => n.id === l.dstNodeId);
+                if (!s || !d) return null;
+                return (
+                  <line
+                    key={l.id}
+                    x1={s.x + 80}
+                    y1={s.y + 40}
+                    x2={d.x + 80}
+                    y2={d.y + 40}
+                    stroke="#38bdf8"
+                    strokeWidth="6"
+                    strokeOpacity="0.45"
+                  />
+                );
+              })}
+              {simState.nodes.map((n) => (
+                <rect
+                  key={n.id}
+                  x={n.x}
+                  y={n.y}
+                  width="65"
+                  height="38"
+                  rx="8"
+                  fill={n.id === selectedNode?.id ? '#38bdf8' : n.compromised ? '#f43f5e' : '#94a3b8'}
+                />
+              ))}
+            </svg>
+          </div>
+        </div>
+      </div>
+
+      {/* Floating Palette Cursor Ghost */}
+      {paletteDrag?.active && (
+        <div
+          style={{ left: paletteDrag.clientX + 12, top: paletteDrag.clientY + 12 }}
+          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-lg bg-cyber-card/90 border border-cyan-400 text-xs font-bold text-cyan-200 shadow-lg"
+        >
+          + {paletteDrag.name}
+        </div>
+      )}
+
+      {/* Bottom Packet Tracer-Style 4-Tab Drawer */}
+      <div
+        className={`rounded-xl bg-cyber-panel border overflow-hidden transition-all ${
+          highlightedSection === 'drawer-config' || highlightedSection === 'drawer-sniffer'
+            ? 'border-cyan-400 ring-2 ring-cyan-400/40'
+            : 'border-cyber-border'
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-cyber-card border-b border-cyber-border">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={() => setDrawerTab('sniffer')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
+                drawerTab === 'sniffer'
+                  ? 'bg-info text-white light-pill-active'
+                  : 'text-slate-300 hover:text-white light-pill'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>Live PDU &amp; Packet Sniffer ({simState.packetHistory.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('config')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
+                drawerTab === 'config'
+                  ? 'bg-info text-white light-pill-active'
+                  : 'text-slate-300 hover:text-white light-pill'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span>Appliance Config &amp; Properties</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('cli')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
+                drawerTab === 'cli'
+                  ? 'bg-info text-white light-pill-active'
+                  : 'text-slate-300 hover:text-white light-pill'
+              }`}
+            >
+              <Terminal className="w-3.5 h-3.5" />
+              <span>Device CLI ({selectedNode?.hostname || 'none'})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('matrix')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
+                drawerTab === 'matrix'
+                  ? 'bg-info text-white light-pill-active'
+                  : 'text-slate-300 hover:text-white light-pill'
+              }`}
+            >
+              <Table2 className="w-3.5 h-3.5" />
+              <span>Interface &amp; Link Matrix</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4">
+          {/* TAB 1: WIRESHARK PDU SNIFFER */}
+          {drawerTab === 'sniffer' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-7 max-h-60 overflow-y-auto border border-cyber-border rounded-lg">
+                <table className="w-full text-left text-[11px] font-mono">
+                  <thead className="bg-cyber-card text-slate-400 sticky top-0">
+                    <tr>
+                      <th className="p-2">#</th>
+                      <th className="p-2">Time</th>
+                      <th className="p-2">Source</th>
+                      <th className="p-2">Destination</th>
+                      <th className="p-2">Proto</th>
+                      <th className="p-2">Verdict</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {simState.packetHistory.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="p-4 text-center text-slate-400">
+                          Click &quot;Send Packet&quot; or enable &quot;Auto-Traffic&quot; to capture live frames.
+                        </td>
+                      </tr>
+                    ) : (
+                      simState.packetHistory.map((pkt) => (
+                        <tr
+                          key={pkt.id}
+                          onClick={() => setSelectedPacketId(pkt.id)}
+                          className={`border-t border-cyber-border/50 cursor-pointer hover:bg-cyber-card/70 ${
+                            selectedPacket?.id === pkt.id ? 'bg-info/15' : ''
+                          }`}
+                        >
+                          <td className="p-2 text-slate-400">{pkt.seq}</td>
+                          <td className="p-2 text-slate-300">{pkt.timestamp}</td>
+                          <td className="p-2 text-slate-200">{pkt.srcIp}</td>
+                          <td className="p-2 text-slate-200">
+                            {pkt.dstIp}:{pkt.dstPort}
+                          </td>
+                          <td className="p-2 font-bold text-amber-300">{pkt.protocol}</td>
+                          <td className="p-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                pkt.verdict === 'blocked'
+                                  ? 'bg-cyan-500/20 text-cyan-300'
+                                  : pkt.verdict === 'delivered'
+                                    ? pkt.protocol === 'HTTPS'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                    : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {pkt.verdict}
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="lg:col-span-5 space-y-2">
+                <div className="text-xs font-bold text-white font-mono">
+                  Decoded L2–L7 Frame Inspector
+                </div>
+                {selectedPacket ? (
+                  <div className="p-3 rounded-lg terminal-surface text-[11px] font-mono space-y-2 max-h-52 overflow-y-auto">
+                    <div className="text-cyan-300">
+                      L3/L4: {selectedPacket.srcIp}:{selectedPacket.srcPort} → {selectedPacket.dstIp}:
+                      {selectedPacket.dstPort} ({selectedPacket.httpMethod})
+                    </div>
+                    {selectedPacket.blockReason && (
+                      <div className="text-emerald-300">Policy: {selectedPacket.blockReason}</div>
+                    )}
+                    <div className="text-slate-300 whitespace-pre-wrap">{selectedPacket.payload}</div>
+                    <pre className="text-[10px] text-slate-400 pt-1 border-t border-slate-700 overflow-x-auto">
+                      {selectedPacket.hexDump}
+                    </pre>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-lg terminal-surface text-xs font-mono text-slate-400">
+                    Select any captured frame to inspect its decoded headers and hex dump.
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: FULL APPLIANCE CONFIG & PROPERTIES */}
+          {drawerTab === 'config' && !selectedNode && (
+            <div className="p-6 text-center text-xs text-slate-400 font-mono">
+              Select any hardware node on the canvas to customize its identity, addressing, ports, and firewall ACLs.
+            </div>
+          )}
+
+          {drawerTab === 'config' && selectedNode && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
+              {/* Left: Identity, Addressing, Hardware/OS Specs */}
+              <div className="lg:col-span-6 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-white">Identity, Addressing &amp; Hardware Specs</span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateNode(selectedNode.id)}
+                      className="inline-flex items-center gap-1 text-info hover:underline text-[11px]"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Duplicate</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteNode(selectedNode.id)}
+                      className="inline-flex items-center gap-1 text-rose-400 hover:underline text-[11px]"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Node</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                      Hostname / Label
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedNode.hostname}
+                      onChange={(e) =>
+                        updateSelectedNode((n) => ({ ...n, hostname: e.target.value }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
+                      <span>IPv4 Address</span>
+                      <span
+                        className={
+                          isValidIpv4(selectedNode.ip) ? 'text-emerald-400' : 'text-rose-400'
+                        }
+                      >
+                        {isValidIpv4(selectedNode.ip) ? 'OK' : 'Invalid'}
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedNode.ip}
+                      onChange={(e) => updateSelectedNode((n) => ({ ...n, ip: e.target.value }))}
+                      className="w-full px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex items-center justify-between text-[10px] font-mono text-slate-400 mb-1">
+                      <span>Subnet / CIDR</span>
+                      <span
+                        className={
+                          isValidCidr(selectedNode.cidr) ? 'text-emerald-400' : 'text-rose-400'
+                        }
+                      >
+                        {isValidCidr(selectedNode.cidr) ? 'OK' : 'Invalid'}
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedNode.cidr}
+                      onChange={(e) => updateSelectedNode((n) => ({ ...n, cidr: e.target.value }))}
+                      className="w-full px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-mono text-slate-400 mb-1">VLAN ID</label>
+                    <input
+                      type="text"
+                      value={selectedNode.vlan || ''}
+                      placeholder="e.g. VLAN 20"
+                      onChange={(e) => updateSelectedNode((n) => ({ ...n, vlan: e.target.value }))}
+                      className="w-full px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                      Security Zone
+                    </label>
+                    <select
+                      value={selectedNode.securityZone || 'DMZ'}
+                      onChange={(e) =>
+                        updateSelectedNode((n) => ({
+                          ...n,
+                          securityZone: e.target.value as SecurityZone,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                    >
+                      {SECURITY_ZONES.map((z) => (
+                        <option key={z} value={z}>
+                          {z}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                      OS / Firmware
+                    </label>
+                    <input
+                      type="text"
+                      value={selectedNode.osFirmware || ''}
+                      onChange={(e) =>
+                        updateSelectedNode((n) => ({ ...n, osFirmware: e.target.value }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                    />
+                  </div>
+                </div>
+
+                {/* Listening Ports & Health Slider */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-2.5 rounded-lg bg-cyber-card border border-cyber-border light-subpanel">
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-mono uppercase text-slate-400">
+                      Open Listening Ports
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {selectedNode.listeningPorts.map((port) => (
+                        <span
+                          key={port}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border font-mono text-[10px] text-amber-300"
+                        >
+                          :{port}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedNode((n) => ({
+                                ...n,
+                                listeningPorts: n.listeningPorts.filter((p) => p !== port),
+                              }))
+                            }
+                            className="text-rose-400 hover:text-rose-300"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        type="number"
+                        min={1}
+                        max={65535}
+                        value={newPortInput}
+                        onChange={(e) => setNewPortInput(e.target.value)}
+                        placeholder="Add port (e.g. 8443)"
+                        className="w-28 px-2 py-1 rounded bg-cyber-panel border border-cyber-border text-[10px] font-mono text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const pNum = Number(newPortInput);
+                          if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) return;
+                          if (!selectedNode.listeningPorts.includes(pNum)) {
+                            updateSelectedNode((n) => ({
+                              ...n,
+                              listeningPorts: [...n.listeningPorts, pNum],
+                            }));
+                          }
+                          setNewPortInput('');
+                        }}
+                        className="px-2 py-1 rounded bg-info text-white text-[10px] font-bold"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-mono">
+                      <span className="uppercase text-slate-400">Integrity / Health</span>
+                      <span className="font-bold text-emerald-300">{selectedNode.health}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={selectedNode.health}
+                      onChange={(e) => {
+                        const hp = Number(e.target.value);
+                        updateSelectedNode((n) => ({
+                          ...n,
+                          health: hp,
+                          compromised: hp <= 65,
+                        }));
+                      }}
+                      className="w-full accent-cyan-400"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Right: Security Presets + Custom ACL Rule Builder */}
+              <div className="lg:col-span-6 space-y-3">
+                <div className="font-bold text-white">Security Policy Presets</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                  {(
+                    [
+                      ['blockOwaspSqliXss', 'Block OWASP SQLi / XSS'],
+                      ['dropExternal5432', 'Drop External :5432 (DB)'],
+                      ['blockCloudMetadata', 'Block IMDSv1 (169.254.169.254)'],
+                      ['enableDpi', 'Enable DPI (C2/DNS/ARP/SYN)'],
+                      ['quarantineHost', 'Quarantine Host (Drop All)'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label
+                      key={key}
+                      className="flex items-center justify-between p-2 rounded-lg bg-cyber-card border border-cyber-border cursor-pointer light-subpanel"
+                    >
+                      <span className="text-slate-200 text-[11px]">{label}</span>
+                      <input
+                        type="checkbox"
+                        checked={selectedNode.policies[key]}
+                        onChange={(e) =>
+                          updateSelectedNode((n) => ({
+                            ...n,
+                            policies: { ...n.policies, [key]: e.target.checked },
+                          }))
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                <div className="font-bold text-white pt-1">Custom Firewall ACL Rule Builder</div>
+                <div className="flex flex-wrap gap-1.5">
+                  <select
+                    value={aclAction}
+                    onChange={(e) => setAclAction(e.target.value as 'ALLOW' | 'DENY' | 'ALERT')}
+                    className="px-2 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                  >
+                    <option value="DENY">DENY</option>
+                    <option value="ALLOW">ALLOW</option>
+                    <option value="ALERT">ALERT</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={aclSrcIp}
+                    onChange={(e) => setAclSrcIp(e.target.value)}
+                    placeholder="Src CIDR (203.0.113.0/24)"
+                    className="w-36 px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                  />
+                  <input
+                    type="text"
+                    value={aclDstPort}
+                    onChange={(e) => setAclDstPort(e.target.value)}
+                    placeholder="Port or ANY"
+                    className="w-20 px-2.5 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                  />
+                  <select
+                    value={aclProto}
+                    onChange={(e) => setAclProto(e.target.value as AclProtocol)}
+                    className="px-2 py-1.5 rounded bg-cyber-card border border-cyber-border text-white font-mono"
+                  >
+                    {ACL_PROTOCOLS.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rule: AclRule = {
+                        id: `acl-${Date.now().toString(36)}`,
+                        action: aclAction,
+                        srcIp: aclSrcIp.trim() || '*',
+                        dstPort: aclDstPort.trim() || 'ANY',
+                        protocol: aclProto,
+                        description: `${aclAction} ${aclSrcIp || '*'} -> :${aclDstPort || 'ANY'} (${aclProto})`,
+                      };
+                      updateSelectedNode((n) => ({
+                        ...n,
+                        policies: {
+                          ...n.policies,
+                          customAclRules: [...n.policies.customAclRules, rule],
+                        },
+                      }));
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-info text-white font-bold"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add ACL</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                  {selectedNode.policies.customAclRules.length === 0 ? (
+                    <div className="p-2.5 rounded-lg bg-cyber-card border border-cyber-border text-slate-400 font-mono">
+                      No custom ACL rules configured on {selectedNode.hostname}.
+                    </div>
+                  ) : (
+                    selectedNode.policies.customAclRules.map((r, idx) => (
+                      <div
+                        key={r.id}
+                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-cyber-card border border-cyber-border font-mono text-[11px]"
+                      >
+                        <span className="text-slate-200 truncate">
+                          #{idx + 1} {r.description}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => moveAclRule(idx, -1)}
+                            disabled={idx === 0}
+                            className="p-0.5 text-slate-300 hover:text-white disabled:opacity-30"
+                            title="Move Up"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => moveAclRule(idx, 1)}
+                            disabled={idx === selectedNode.policies.customAclRules.length - 1}
+                            className="p-0.5 text-slate-300 hover:text-white disabled:opacity-30"
+                            title="Move Down"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateSelectedNode((n) => ({
+                                ...n,
+                                policies: {
+                                  ...n.policies,
+                                  customAclRules: n.policies.customAclRules.filter(
+                                    (x) => x.id !== r.id
+                                  ),
+                                },
+                              }))
+                            }
+                            className="text-rose-400 hover:underline ml-1"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: INTERACTIVE DEVICE CLI TERMINAL */}
+          {drawerTab === 'cli' && selectedNode && (
+            <div className="space-y-2">
+              <div className="p-3 rounded-lg terminal-surface font-mono text-xs h-48 overflow-y-auto space-y-1">
+                {(
+                  cliLogsByNode[selectedNode.id] || [
+                    `${selectedNode.hostname} (${selectedNode.ip}) — Interactive Console`,
+                    `Type 'help' for ping, traceroute, nmap, show firewall rules, iptables, tcpdump`,
+                  ]
+                ).map((line, i) => (
+                  <div key={i} className="whitespace-pre-wrap text-slate-200">
+                    {line}
+                  </div>
+                ))}
+              </div>
+              <form onSubmit={handleCliSubmit} className="flex gap-2">
+                <input
+                  type="text"
+                  value={cliInput}
+                  onChange={(e) => setCliInput(e.target.value)}
+                  placeholder={`root@${selectedNode.hostname}:~# ping 10.0.20.50 | show firewall rules | iptables -A INPUT -s 203.0.113.50 -j DROP`}
+                  className="flex-1 px-3 py-2 rounded-lg terminal-surface border border-cyber-border text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-lg bg-info text-white text-xs font-bold"
+                >
+                  Run
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* TAB 4: INTERFACE & LINK MATRIX + STATEFUL NAT SESSIONS */}
+          {drawerTab === 'matrix' && (
+            <div className="space-y-4">
+              {(simState.siemAlerts || []).length > 0 && (
+                <div className="p-2.5 rounded-lg bg-rose-500/15 border border-rose-400/40 text-xs font-mono space-y-1.5">
+                  <div className="font-bold text-rose-300">
+                    Live Deception &amp; SIEM Alerts ({simState.siemAlerts!.length}) — Click an alert to highlight node &amp; path
+                  </div>
+                  {simState.siemAlerts!.slice(0, 4).map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => handleFocusSiemAlert(al.sourceNodeId, al.pathNodeIds)}
+                      className="w-full text-left px-2 py-1 rounded bg-cyber-panel/80 hover:bg-rose-500/20 text-[11px] text-rose-200 transition-colors"
+                    >
+                      [{al.timestamp}] {al.severity} {al.code}: {al.message}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                <div className="lg:col-span-7 max-h-60 overflow-y-auto border border-cyber-border rounded-lg">
+                  <table className="w-full text-left text-[11px] font-mono">
+                    <thead className="bg-cyber-card text-slate-400 sticky top-0">
+                      <tr>
+                        <th className="p-2">Node</th>
+                        <th className="p-2">Interface</th>
+                        <th className="p-2">State</th>
+                        <th className="p-2">VLAN</th>
+                        <th className="p-2">RX</th>
+                        <th className="p-2">TX</th>
+                        <th className="p-2">Drop</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {simState.nodes.flatMap((n) =>
+                        n.interfaces.map((iface) => {
+                          const isConnected = simState.links.some(
+                            (l) =>
+                              (l.srcNodeId === n.id && l.srcPort === iface) ||
+                              (l.dstNodeId === n.id && l.dstPort === iface)
+                          );
+                          const st = simState.interfaceStats?.[`${n.id}:${iface}`] || {
+                            rx: 0,
+                            tx: 0,
+                            dropped: 0,
+                          };
+                          return (
+                            <tr
+                              key={`${n.id}:${iface}`}
+                              className="border-t border-cyber-border/50 hover:bg-cyber-card/60"
+                            >
+                              <td className="p-2 font-bold text-white">{n.hostname}</td>
+                              <td className="p-2 text-info">{iface}</td>
+                              <td className="p-2">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                    isConnected && !n.policies.quarantineHost
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-slate-700/60 text-slate-400'
+                                  }`}
+                                >
+                                  {isConnected && !n.policies.quarantineHost ? 'UP' : 'DOWN'}
+                                </span>
+                              </td>
+                              <td className="p-2 text-slate-300">{n.vlan || '—'}</td>
+                              <td className="p-2 text-emerald-300">{st.rx}</td>
+                              <td className="p-2 text-cyan-300">{st.tx}</td>
+                              <td className="p-2 text-rose-300">{st.dropped}</td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Stateful Session & NAT Table */}
+                <div className="lg:col-span-5 max-h-60 overflow-y-auto border border-cyber-border rounded-lg">
+                  <table className="w-full text-left text-[11px] font-mono">
+                    <thead className="bg-cyber-card text-slate-400 sticky top-0">
+                      <tr>
+                        <th className="p-2">Src IP:Port</th>
+                        <th className="p-2">NAT IP</th>
+                        <th className="p-2">Dst IP:Port</th>
+                        <th className="p-2">State</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(simState.natSessions || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={4} className="p-4 text-center text-slate-400">
+                            No active NAT/stateful sessions recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        (simState.natSessions || []).map((sess) => (
+                          <tr
+                            key={sess.id}
+                            className="border-t border-cyber-border/50 hover:bg-cyber-card/60"
+                          >
+                            <td className="p-2 text-slate-200">{sess.srcIpPort}</td>
+                            <td className="p-2 text-amber-300">{sess.natIp}</td>
+                            <td className="p-2 text-slate-200">{sess.dstIpPort}</td>
+                            <td className="p-2">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  sess.state === 'ESTABLISHED'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {sess.state}
+                              </span>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
