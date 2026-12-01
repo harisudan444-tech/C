@@ -38,6 +38,13 @@ import {
   CheckCircle2,
   X,
   Swords,
+  BarChart3,
+  ChevronsLeft,
+  ChevronsRight,
+  Minus,
+  Square,
+  Minimize2,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   AclProtocol,
@@ -73,6 +80,12 @@ import {
 } from '@/simulation/networkEngine';
 import { downloadPcapFile } from '@/simulation/pcapExporter';
 import {
+  computeNetFlowTopTalkers,
+  detectEntropyAndBeaconing,
+  downloadNocReport,
+  profileHopLatency,
+} from '@/simulation/nocAnalytics';
+import {
   DEFAULT_WASM_PACKET_SCRIPT,
   evaluateNetworkWinConditions,
   evaluatePacketWithWasm,
@@ -90,6 +103,46 @@ interface NetworkSimulatorWorkbenchProps {
 
 const NODE_WIDTH = 180;
 const NODE_HEIGHT = 96;
+const LAYOUT_STORAGE_KEY = 'cybersim.workbench.layout.v1';
+
+interface WorkbenchLayoutState {
+  leftWidth: number;
+  bottomHeight: number;
+  isLeftCollapsed: boolean;
+  isBottomCollapsed: boolean;
+  isDrawerMaximized: boolean;
+}
+
+const DEFAULT_LAYOUT: WorkbenchLayoutState = {
+  leftWidth: 260,
+  bottomHeight: 260,
+  isLeftCollapsed: false,
+  isBottomCollapsed: false,
+  isDrawerMaximized: false,
+};
+
+function loadSavedLayout(): WorkbenchLayoutState {
+  try {
+    const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+    if (!raw) return DEFAULT_LAYOUT;
+    const parsed = JSON.parse(raw) as Partial<WorkbenchLayoutState>;
+    return {
+      leftWidth:
+        typeof parsed.leftWidth === 'number'
+          ? Math.min(420, Math.max(180, parsed.leftWidth))
+          : DEFAULT_LAYOUT.leftWidth,
+      bottomHeight:
+        typeof parsed.bottomHeight === 'number'
+          ? Math.min(600, Math.max(140, parsed.bottomHeight))
+          : DEFAULT_LAYOUT.bottomHeight,
+      isLeftCollapsed: Boolean(parsed.isLeftCollapsed),
+      isBottomCollapsed: Boolean(parsed.isBottomCollapsed),
+      isDrawerMaximized: Boolean(parsed.isDrawerMaximized),
+    };
+  } catch {
+    return DEFAULT_LAYOUT;
+  }
+}
 
 const CATEGORIES: EquipmentCategory[] = [
   'Perimeter & Routing',
@@ -194,7 +247,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   } | null>(null);
 
   const [selectedPacketId, setSelectedPacketId] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<'sniffer' | 'config' | 'cli' | 'matrix' | 'wasm'>('sniffer');
+  const [drawerTab, setDrawerTab] = useState<'sniffer' | 'config' | 'cli' | 'matrix' | 'wasm' | 'noc'>('sniffer');
   const [blockedPulseNodeId, setBlockedPulseNodeId] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [highlightedSection, setHighlightedSection] = useState<GuideHighlightTarget | null>(null);
@@ -205,6 +258,17 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   const [alertPulseNodeId, setAlertPulseNodeId] = useState<string | null>(null);
   const [highlightedPathIds, setHighlightedPathIds] = useState<string[]>([]);
   const [aptCampaignActive, setAptCampaignActive] = useState(false);
+
+  // IDE Split-Pane Layout, Minimize/Maximize & Fullscreen State
+  const initialLayout = useMemo(() => loadSavedLayout(), []);
+  const [leftWidth, setLeftWidth] = useState(initialLayout.leftWidth);
+  const [bottomHeight, setBottomHeight] = useState(initialLayout.bottomHeight);
+  const [isLeftCollapsed, setIsLeftCollapsed] = useState(initialLayout.isLeftCollapsed);
+  const [isBottomCollapsed, setIsBottomCollapsed] = useState(initialLayout.isBottomCollapsed);
+  const [isDrawerMaximized, setIsDrawerMaximized] = useState(initialLayout.isDrawerMaximized);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const workbenchBodyRef = useRef<HTMLDivElement | null>(null);
+  const resizerRafRef = useRef<number | null>(null);
 
   // Sprint 8: QuickJS Wasm Packet Script & Instructor Publishing
   const wasmVerdictsRef = useRef<
@@ -285,6 +349,45 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   }, [showBlastRadius, selectedNodeId, simState.nodes, simState.links]);
 
   const postureAudit = useMemo(() => computePostureScore(simState), [simState]);
+
+  const nocSummary = useMemo(() => {
+    const flow = computeNetFlowTopTalkers(simState.packetHistory);
+    const entropy = detectEntropyAndBeaconing(simState.packetHistory);
+    const pathProfile = profileHopLatency(simState, pktSrcId, pktDstId, avgWasmEvalMs || 1.2);
+    return { ...flow, ...entropy, ...pathProfile };
+  }, [simState, pktSrcId, pktDstId, avgWasmEvalMs]);
+
+  const handleIsolateTopTalker = (srcIp: string) => {
+    pushUndo(simState);
+    const matchingNode = simState.nodes.find((n) => n.ip === srcIp);
+    const fw = simState.nodes.find((n) => n.type === 'firewall' || n.type === 'router');
+    if (fw) {
+      setSimState((prev) =>
+        updateNodeProperties(prev, fw.id, {
+          policies: {
+            ...fw.policies,
+            customAclRules: [
+              {
+                id: `acl-iso-${Date.now().toString(36)}`,
+                action: 'DENY',
+                srcIp,
+                dstPort: 'ANY',
+                protocol: 'ANY',
+                description: `NOC Isolate Top Talker ${srcIp}`,
+              },
+              ...fw.policies.customAclRules,
+            ],
+          },
+        })
+      );
+    } else if (matchingNode) {
+      setSimState((prev) =>
+        updateNodeProperties(prev, matchingNode.id, {
+          policies: { ...matchingNode.policies, quarantineHost: true },
+        })
+      );
+    }
+  };
 
   const winStatus = useMemo(() => {
     if (!activeChallenge) return null;
@@ -561,6 +664,39 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
     });
   }, []);
 
+  useEffect(() => {
+    try {
+      const payload: WorkbenchLayoutState = {
+        leftWidth,
+        bottomHeight,
+        isLeftCollapsed,
+        isBottomCollapsed,
+        isDrawerMaximized,
+      };
+      localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [leftWidth, bottomHeight, isLeftCollapsed, isBottomCollapsed, isDrawerMaximized]);
+
+  const applyLayoutPreset = (preset: 'default' | 'focus-canvas' | 'focus-inspector' | 'reset') => {
+    if (preset === 'focus-canvas') {
+      setIsLeftCollapsed(true);
+      setIsBottomCollapsed(true);
+      setIsDrawerMaximized(false);
+    } else if (preset === 'focus-inspector') {
+      setIsLeftCollapsed(true);
+      setIsBottomCollapsed(false);
+      setIsDrawerMaximized(true);
+    } else {
+      setLeftWidth(DEFAULT_LAYOUT.leftWidth);
+      setBottomHeight(DEFAULT_LAYOUT.bottomHeight);
+      setIsLeftCollapsed(false);
+      setIsBottomCollapsed(false);
+      setIsDrawerMaximized(false);
+    }
+  };
+
   const snapVal = useCallback(
     (v: number) => (snapToGrid ? Math.round(v / 20) * 20 : Math.round(v)),
     [snapToGrid]
@@ -612,6 +748,14 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
       if (e.code === 'Space' && !isTyping()) {
         e.preventDefault();
         setSpacePressed(true);
+      }
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+        setContextMenu(null);
+      }
+      if (e.shiftKey && e.key.toLowerCase() === 'f' && !isTyping()) {
+        e.preventDefault();
+        setIsFullscreen((f) => !f);
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !isTyping()) {
         e.preventDefault();
@@ -1016,7 +1160,13 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   }, [paletteDrag, screenToWorld, snapVal]);
 
   return (
-    <div className="space-y-4">
+    <div
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-50 bg-cyber-canvas p-3 flex flex-col gap-2.5 overflow-hidden'
+          : 'space-y-4'
+      }
+    >
       <TopologyGuideDrawer
         isOpen={guideOpen}
         onClose={() => setGuideOpen(false)}
@@ -1172,6 +1322,40 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
           >
             <Share2 className="w-3.5 h-3.5" />
             <span>Publish Lab</span>
+          </button>
+          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyber-card border border-cyber-border text-xs">
+            <LayoutGrid className="w-3.5 h-3.5 text-info" />
+            <select
+              aria-label="Layout Presets"
+              defaultValue=""
+              onChange={(e) => {
+                const v = e.target.value as 'default' | 'focus-canvas' | 'focus-inspector' | 'reset';
+                if (v) applyLayoutPreset(v);
+                e.target.value = '';
+              }}
+              className="bg-transparent text-slate-200 font-sans font-semibold text-xs focus:outline-none"
+            >
+              <option value="" disabled>
+                Layout Presets
+              </option>
+              <option value="default">Default Split</option>
+              <option value="focus-canvas">Focus Canvas</option>
+              <option value="focus-inspector">Focus Inspector</option>
+              <option value="reset">Reset Layout</option>
+            </select>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((f) => !f)}
+            title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Maximize Workspace (Shift+F)'}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-sans font-bold text-xs transition-all ${
+              isFullscreen
+                ? 'bg-amber-600 text-white border-amber-400'
+                : 'bg-cyber-card border-cyber-border text-slate-200 hover:border-info light-pill'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            <span>{isFullscreen ? 'Exit Fullscreen' : 'Maximize Workspace'}</span>
           </button>
           <button
             type="button"
@@ -1539,55 +1723,143 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
         </div>
       </div>
 
-      {/* Main Workbench: Left Equipment Palette + Infinite Pan/Zoom Canvas */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left Palette (Unified Pointer Drag) */}
-        <div className="lg:col-span-3 p-3 rounded-xl bg-cyber-panel border border-cyber-border space-y-3 max-h-[540px] overflow-y-auto select-none">
-          <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-info">
-            Hardware Equipment Palette
-          </div>
-          <p className="text-[11px] text-slate-400 leading-snug">
-            Drag onto canvas for exact placement, or click to auto-place. Drag port pills to wire cables.
-          </p>
-
-          {CATEGORIES.map((cat) => (
-            <div key={cat} className="space-y-1.5">
-              <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 border-b border-cyber-border/70 pb-1">
-                {cat}
-              </div>
-              <div className="space-y-1.5">
-                {EQUIPMENT_CATALOG.filter((item) => item.category === cat).map((item) => (
-                  <div
-                    key={item.type}
-                    onPointerDown={(e) => {
-                      if (e.button !== 0) return;
-                      e.preventDefault();
-                      setPaletteDrag({
-                        type: item.type,
-                        name: item.name,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        clientX: e.clientX,
-                        clientY: e.clientY,
-                        active: false,
-                      });
-                    }}
-                    className="p-2 rounded-lg bg-cyber-card border border-cyber-border hover:border-info cursor-grab active:cursor-grabbing flex items-center gap-2.5 transition-all light-subpanel"
-                  >
-                    <HardwareNodeSvg type={item.type} />
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-white truncate">{item.name}</div>
-                      <div className="text-[10px] font-mono text-slate-400 truncate">{item.model}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
+      {/* Main Workbench: Resizable 3-Pane Split Layout */}
+      <div
+        ref={workbenchBodyRef}
+        className={`flex flex-col min-h-0 ${isFullscreen ? 'flex-1' : 'h-[820px]'}`}
+      >
+        {/* Top Row: Left Hardware Palette + Vertical Sash + Center Topology Canvas */}
+        <div className="flex-1 min-h-[180px] flex flex-row min-w-0">
+          {/* Left Palette (Collapsible 40px Docked Strip OR Resizable Sidebar) */}
+          {isLeftCollapsed ? (
+            <div className="w-[40px] shrink-0 rounded-xl bg-cyber-panel border border-cyber-border flex flex-col items-center py-2 gap-2 overflow-y-auto select-none">
+              <button
+                type="button"
+                onClick={() => setIsLeftCollapsed(false)}
+                title="Expand Hardware Palette"
+                className="p-1.5 rounded-lg bg-cyber-card border border-cyber-border text-info hover:text-white"
+              >
+                <ChevronsRight className="w-3.5 h-3.5" />
+              </button>
+              <div className="w-6 h-px bg-cyber-border" />
+              {EQUIPMENT_CATALOG.map((item) => (
+                <button
+                  key={item.type}
+                  type="button"
+                  onClick={() => handleAutoPlaceEquipment(item.type)}
+                  title={`Quick-Place ${item.name}`}
+                  className="w-7 h-7 rounded-lg bg-cyber-card border border-cyber-border hover:border-info flex items-center justify-center text-[9px] font-mono font-bold text-slate-200 light-pill"
+                >
+                  {item.type.slice(0, 2).toUpperCase()}
+                </button>
+              ))}
             </div>
-          ))}
-        </div>
+          ) : (
+            <div
+              style={{ width: leftWidth }}
+              className={`shrink-0 p-3 rounded-xl bg-cyber-panel border space-y-3 h-full overflow-y-auto select-none ${
+                highlightedSection === 'palette'
+                  ? 'border-cyan-400 ring-2 ring-cyan-400/40'
+                  : 'border-cyber-border'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-info truncate">
+                  Hardware Equipment Palette
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsLeftCollapsed(true)}
+                  title="Minimize Palette"
+                  className="p-1 rounded bg-cyber-card border border-cyber-border text-slate-300 hover:text-white"
+                >
+                  <ChevronsLeft className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Drag onto canvas for exact placement, or click to auto-place. Drag port pills to wire cables.
+              </p>
 
-        {/* Right Interactive Canvas */}
-        <div className="lg:col-span-9 relative rounded-xl bg-cyber-panel border border-cyber-border overflow-hidden h-[540px]">
+              {CATEGORIES.map((cat) => (
+                <div key={cat} className="space-y-1.5">
+                  <div className="text-[10px] font-mono uppercase tracking-wider text-slate-400 border-b border-cyber-border/70 pb-1">
+                    {cat}
+                  </div>
+                  <div className="space-y-1.5">
+                    {EQUIPMENT_CATALOG.filter((item) => item.category === cat).map((item) => (
+                      <div
+                        key={item.type}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          setPaletteDrag({
+                            type: item.type,
+                            name: item.name,
+                            startX: e.clientX,
+                            startY: e.clientY,
+                            clientX: e.clientX,
+                            clientY: e.clientY,
+                            active: false,
+                          });
+                        }}
+                        className="p-2 rounded-lg bg-cyber-card border border-cyber-border hover:border-info cursor-grab active:cursor-grabbing flex items-center gap-2.5 transition-all light-subpanel"
+                      >
+                        <HardwareNodeSvg type={item.type} />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">{item.name}</div>
+                          <div className="text-[10px] font-mono text-slate-400 truncate">{item.model}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Vertical Left-Palette Width Resizer Sash */}
+          {!isLeftCollapsed && (
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                const startX = e.clientX;
+                const startW = leftWidth;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                const onMove = (ev: PointerEvent) => {
+                  if (resizerRafRef.current) cancelAnimationFrame(resizerRafRef.current);
+                  resizerRafRef.current = requestAnimationFrame(() => {
+                    const nextW = Math.min(420, Math.max(180, startW + (ev.clientX - startX)));
+                    setLeftWidth(nextW);
+                  });
+                };
+                const onUp = () => {
+                  window.removeEventListener('pointermove', onMove);
+                  window.removeEventListener('pointerup', onUp);
+                };
+                window.addEventListener('pointermove', onMove);
+                window.addEventListener('pointerup', onUp);
+              }}
+              className="w-2 shrink-0 cursor-col-resize flex items-center justify-center group"
+              title="Drag to resize Equipment Palette"
+            >
+              <div className="w-0.5 h-12 rounded-full bg-cyber-border group-hover:bg-info transition-colors" />
+            </div>
+          )}
+
+          {/* Center Interactive Canvas */}
+          <div
+            className={`flex-1 min-w-0 h-full relative rounded-xl bg-cyber-panel border overflow-hidden ${
+              highlightedSection === 'canvas'
+                ? 'border-cyan-400 ring-2 ring-cyan-400/40'
+                : 'border-cyber-border'
+            }`}
+          >
           {/* Floating Canvas HUD Pill */}
           <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-cyber-card/95 backdrop-blur px-2.5 py-1 rounded-xl border border-cyber-border text-[11px] font-mono shadow-lg">
             <button
@@ -2247,13 +2519,66 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                     </button>
                   </>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteLink(contextMenu.targetId)}
-                    className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-cyber-panel"
-                  >
-                    Disconnect Cable
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lk = simState.links.find((l) => l.id === contextMenu.targetId);
+                        setSimState((prev) =>
+                          toggleLinkFault(
+                            prev,
+                            contextMenu.targetId,
+                            lk?.faultMode === 'down' ? 'none' : 'down'
+                          )
+                        );
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-cyber-panel"
+                    >
+                      Toggle Admin UP / DOWN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lk = simState.links.find((l) => l.id === contextMenu.targetId);
+                        setSimState((prev) =>
+                          toggleLinkFault(
+                            prev,
+                            contextMenu.targetId,
+                            lk?.faultMode === 'high-latency' ? 'none' : 'high-latency'
+                          )
+                        );
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
+                    >
+                      Toggle High Latency (180ms)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const lk = simState.links.find((l) => l.id === contextMenu.targetId);
+                        setSimState((prev) =>
+                          toggleLinkFault(
+                            prev,
+                            contextMenu.targetId,
+                            lk?.faultMode === 'packet-loss' ? 'none' : 'packet-loss'
+                          )
+                        );
+                        setContextMenu(null);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-amber-200 hover:bg-cyber-panel"
+                    >
+                      Toggle Packet Loss
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteLink(contextMenu.targetId)}
+                      className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-cyber-panel"
+                    >
+                      Disconnect Cable
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -2294,31 +2619,71 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             </svg>
           </div>
         </div>
-      </div>
-
-      {/* Floating Palette Cursor Ghost */}
-      {paletteDrag?.active && (
-        <div
-          style={{ left: paletteDrag.clientX + 12, top: paletteDrag.clientY + 12 }}
-          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-lg bg-cyber-card/90 border border-cyan-400 text-xs font-bold text-cyan-200 shadow-lg"
-        >
-          + {paletteDrag.name}
         </div>
-      )}
 
-      {/* Bottom Packet Tracer-Style 4-Tab Drawer */}
-      <div
-        className={`rounded-xl bg-cyber-panel border overflow-hidden transition-all ${
-          highlightedSection === 'drawer-config' || highlightedSection === 'drawer-sniffer'
-            ? 'border-cyan-400 ring-2 ring-cyan-400/40'
-            : 'border-cyber-border'
-        }`}
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-cyber-card border-b border-cyber-border">
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+        {/* Horizontal Bottom-Drawer Height Resizer Sash */}
+        {!isBottomCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            onDoubleClick={() => {
+              setIsDrawerMaximized(false);
+              setBottomHeight((h) => (h <= 230 ? 460 : 200));
+            }}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              setIsDrawerMaximized(false);
+              const startY = e.clientY;
+              const startH = bottomHeight;
+              const containerH = workbenchBodyRef.current?.getBoundingClientRect().height || 820;
+              const maxH = Math.max(220, Math.floor(containerH * 0.65));
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              const onMove = (ev: PointerEvent) => {
+                if (resizerRafRef.current) cancelAnimationFrame(resizerRafRef.current);
+                resizerRafRef.current = requestAnimationFrame(() => {
+                  const nextH = Math.min(maxH, Math.max(140, startH + (startY - ev.clientY)));
+                  setBottomHeight(nextH);
+                });
+              };
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+              };
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+            }}
+            className="h-2 shrink-0 cursor-row-resize flex items-center justify-center group"
+            title="Drag to resize Inspector Drawer (Double-click to snap 200px / 460px)"
+          >
+            <div className="h-0.5 w-16 rounded-full bg-cyber-border group-hover:bg-info transition-colors" />
+          </div>
+        )}
+
+        {/* Bottom Packet Tracer-Style 6-Tab Drawer */}
+        <div
+          style={{
+            height: isBottomCollapsed ? 36 : isDrawerMaximized ? '75%' : bottomHeight,
+          }}
+          className={`shrink-0 rounded-xl bg-cyber-panel border overflow-hidden flex flex-col transition-colors ${
+            isBottomCollapsed ? 'mt-1.5' : ''
+          } ${
+            highlightedSection === 'drawer-config' || highlightedSection === 'drawer-sniffer'
+              ? 'border-cyan-400 ring-2 ring-cyan-400/40'
+              : 'border-cyber-border'
+          }`}
+        >
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 bg-cyber-card border-b border-cyber-border shrink-0 min-h-[36px]">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
             <button
               type="button"
-              onClick={() => setDrawerTab('sniffer')}
+              onClick={() => {
+                setDrawerTab('sniffer');
+                setIsBottomCollapsed(false);
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
                 drawerTab === 'sniffer'
                   ? 'bg-info text-white light-pill-active'
@@ -2376,10 +2741,69 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
               <Cpu className="w-3.5 h-3.5" />
               <span>Wasm Packet Script</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('noc')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
+                drawerTab === 'noc'
+                  ? 'bg-info text-white light-pill-active'
+                  : 'text-slate-300 hover:text-white light-pill'
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>NOC Analytics &amp; Path Trace</span>
+            </button>
+          </div>
+
+          {/* Drawer Window Controls: Status Badge + Minimize / Restore / Maximize */}
+          <div className="flex items-center gap-1.5 text-[10px] font-mono">
+            {isBottomCollapsed && (
+              <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-slate-300">
+                Pkts: {simState.packetHistory.length} • Alerts: {(simState.siemAlerts || []).length}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setIsBottomCollapsed(true);
+                setIsDrawerMaximized(false);
+              }}
+              title="Minimize Drawer (36px)"
+              className="p-1 rounded bg-cyber-panel border border-cyber-border text-slate-300 hover:text-white"
+            >
+              <Minus className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsBottomCollapsed(false);
+                setIsDrawerMaximized(false);
+              }}
+              title="Restore Drawer Height"
+              className="p-1 rounded bg-cyber-panel border border-cyber-border text-slate-300 hover:text-white"
+            >
+              <Copy className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsBottomCollapsed(false);
+                setIsDrawerMaximized((m) => !m);
+              }}
+              title="Maximize Drawer (75%)"
+              className={`p-1 rounded border ${
+                isDrawerMaximized
+                  ? 'bg-info text-white border-info'
+                  : 'bg-cyber-panel border-cyber-border text-slate-300 hover:text-white'
+              }`}
+            >
+              <Square className="w-3 h-3" />
+            </button>
           </div>
         </div>
 
-        <div className="p-4">
+        {!isBottomCollapsed && (
+          <div className="p-4 flex-1 min-h-0 overflow-y-auto">
           {/* TAB 1: WIRESHARK PDU SNIFFER */}
           {drawerTab === 'sniffer' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -3114,8 +3538,176 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
               </div>
             </div>
           )}
-        </div>
+
+          {/* TAB 6: NOC ANALYTICS & PATH TRACE */}
+          {drawerTab === 'noc' && (
+            <div className="space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-3 font-mono">
+                  <span className="font-bold text-white">NetFlow &amp; Entropy Telemetry</span>
+                  <span className="px-2 py-0.5 rounded bg-cyber-card border border-cyber-border text-cyan-300">
+                    Avg Entropy: {nocSummary.avgEntropy} b/B
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-cyber-card border border-cyber-border text-amber-300">
+                    Max Entropy: {nocSummary.maxEntropy} b/B
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-cyber-card border border-cyber-border text-emerald-300">
+                    Path Latency: {nocSummary.totalLatencyMs} ms ({nocSummary.hops.length} hops)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadNocReport(simState, avgWasmEvalMs)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info text-white font-bold hover:bg-info/90"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export NOC Incident &amp; Audit Report (.md)</span>
+                </button>
+              </div>
+
+              {/* Protocol Distribution Bar */}
+              {nocSummary.protocolBreakdown.length > 0 && (
+                <div className="p-3 rounded-xl bg-cyber-card border border-cyber-border space-y-2 light-subpanel">
+                  <div className="text-[11px] font-mono font-bold text-slate-300">
+                    Protocol Distribution
+                  </div>
+                  <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+                    {nocSummary.protocolBreakdown.map((pb) => (
+                      <span
+                        key={pb.protocol}
+                        className="px-2.5 py-1 rounded bg-cyber-panel border border-cyber-border text-slate-200"
+                      >
+                        <strong className="text-amber-300">{pb.protocol}</strong>: {pb.count} ({pb.pct}%)
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                {/* NetFlow Top-Talkers */}
+                <div className="lg:col-span-5 border border-cyber-border rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-cyber-card border-b border-cyber-border font-bold text-white font-mono text-[11px]">
+                    NetFlow Top-Talkers
+                  </div>
+                  <div className="max-h-48 overflow-y-auto">
+                    <table className="w-full text-left text-[11px] font-mono">
+                      <thead className="bg-cyber-card/60 text-slate-400">
+                        <tr>
+                          <th className="p-2">Flow</th>
+                          <th className="p-2">Pkts / Bytes</th>
+                          <th className="p-2">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {nocSummary.topTalkers.length === 0 ? (
+                          <tr>
+                            <td colSpan={3} className="p-4 text-center text-slate-400">
+                              Send packets or run Auto-Traffic to populate NetFlow rankings.
+                            </td>
+                          </tr>
+                        ) : (
+                          nocSummary.topTalkers.map((t, i) => (
+                            <tr key={i} className="border-t border-cyber-border/50">
+                              <td className="p-2 text-slate-200">
+                                {t.srcIp} → {t.dstIp}
+                                <div className="text-[10px] text-amber-300">{t.dominantProtocol}</div>
+                              </td>
+                              <td className="p-2 text-cyan-300">
+                                {t.packets} / {t.bytes}B
+                              </td>
+                              <td className="p-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleIsolateTopTalker(t.srcIp)}
+                                  className="px-2 py-0.5 rounded bg-attacker text-white text-[10px] font-bold"
+                                >
+                                  Isolate Top Talker
+                                </button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {/* Entropy & C2 Beacon Anomalies */}
+                <div className="lg:col-span-3 border border-cyber-border rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-cyber-card border-b border-cyber-border font-bold text-white font-mono text-[11px]">
+                    Entropy &amp; C2 Jitter Alerts
+                  </div>
+                  <div className="p-2.5 space-y-2 max-h-48 overflow-y-auto font-mono text-[11px]">
+                    {nocSummary.anomalies.length === 0 ? (
+                      <div className="text-slate-400">No high-entropy or C2 jitter anomalies.</div>
+                    ) : (
+                      nocSummary.anomalies.map((an) => (
+                        <div
+                          key={an.id}
+                          className="p-2 rounded bg-rose-500/10 border border-rose-400/30 space-y-0.5"
+                        >
+                          <div className="text-rose-300 font-bold">
+                            [{an.mitreId}] {an.protocol}
+                          </div>
+                          <div className="text-slate-200 text-[10px]">{an.reason}</div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Hop-by-Hop Path Waterfall */}
+                <div className="lg:col-span-4 border border-cyber-border rounded-lg overflow-hidden">
+                  <div className="px-3 py-2 bg-cyber-card border-b border-cyber-border font-bold text-white font-mono text-[11px]">
+                    Hop-by-Hop Path Waterfall
+                  </div>
+                  <div className="p-2.5 space-y-1.5 max-h-48 overflow-y-auto font-mono text-[10.5px]">
+                    {nocSummary.hops.length === 0 ? (
+                      <div className="text-slate-400">No active path between selected Src &amp; Dst.</div>
+                    ) : (
+                      nocSummary.hops.map((h) => (
+                        <div
+                          key={h.hop}
+                          className="p-2 rounded bg-cyber-card border border-cyber-border flex items-center justify-between gap-2 light-subpanel"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-bold text-white truncate">
+                              #{h.hop} {h.fromHostname} → {h.toHostname}
+                            </div>
+                            <div className="text-slate-400">
+                              {h.interfacePair} • TTL:{h.ttl}
+                              {h.natIp ? ` • NAT:${h.natIp}` : ''}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-cyan-300">{h.latencyMs}ms</div>
+                            {h.wasmActive && (
+                              <div className="text-purple-300">+{h.wasmEvalMs}ms Wasm</div>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+          </div>
+        )}
       </div>
+      </div>
+
+      {/* Floating Palette Cursor Ghost */}
+      {paletteDrag?.active && (
+        <div
+          style={{ left: paletteDrag.clientX + 12, top: paletteDrag.clientY + 12 }}
+          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-lg bg-cyber-card/90 border border-cyan-400 text-xs font-bold text-cyan-200 shadow-lg"
+        >
+          + {paletteDrag.name}
+        </div>
+      )}
     </div>
   );
 };
