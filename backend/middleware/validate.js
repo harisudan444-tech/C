@@ -192,7 +192,9 @@ export const customScenarioPostSchema = z
     mitreId: z.string().trim().min(2).max(64),
     cweId: z.string().trim().min(2).max(64),
     description: z.string().trim().min(10).max(5000),
-    scenarioType: z.enum(['wasm-code', 'attack-lab', 'arena-battle']).default('wasm-code'),
+    scenarioType: z
+      .enum(['wasm-code', 'attack-lab', 'arena-battle', 'network-range'])
+      .default('wasm-code'),
     starterCode: z.string().max(30000).optional(),
     solutionHint: z.string().trim().max(2000).optional(),
     benignTests: z.array(z.string().trim().min(1).max(2000)).max(20).optional(),
@@ -269,6 +271,13 @@ export const customScenarioPostSchema = z
       }
       if (!Array.isArray(cfg.blueDefenses) || cfg.blueDefenses.length === 0) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'blueDefenses'], message: 'blueDefenses[] is required for arena-battle' });
+      }
+    } else if (data.scenarioType === 'network-range') {
+      if (!Array.isArray(cfg.nodes) || cfg.nodes.length === 0) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'nodes'], message: 'nodes[] is required for network-range' });
+      }
+      if (!Array.isArray(cfg.links)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['configJson', 'links'], message: 'links[] is required for network-range' });
       }
     }
   });

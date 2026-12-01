@@ -18,6 +18,7 @@ import {
   FileSearch,
   Layers,
   ShieldCheck,
+  Network,
 } from 'lucide-react';
 import {
   apiClient,
@@ -25,6 +26,7 @@ import {
   CustomScenarioRecord,
   CustomScenarioType,
 } from '@/services/apiClient';
+import { createInitialTopology } from '@/simulation/networkEngine';
 import {
   AttackStageConfig,
   getCvssBadgeMeta,
@@ -151,6 +153,7 @@ export const ScenarioStudioTab: React.FC = () => {
     }
   );
   const [showForensicsEditor, setShowForensicsEditor] = useState(false);
+  const [selectedRangeTemplate, setSelectedRangeTemplate] = useState<ScenarioTemplate | null>(null);
 
   const [previewResult, setPreviewResult] = useState<{ passed: boolean; details: string } | null>(null);
   const [publishMsg, setPublishMsg] = useState<string | null>(null);
@@ -210,6 +213,9 @@ export const ScenarioStudioTab: React.FC = () => {
       setArenaNodes(tpl.nodes || DEFAULT_ARENA_NODES);
       setRedCards(tpl.redAttacks || DEFAULT_RED_CARDS);
       setBlueCards(tpl.blueDefenses || DEFAULT_BLUE_CARDS);
+      setSelectedRangeTemplate(null);
+    } else if (tpl.scenarioType === 'network-range') {
+      setSelectedRangeTemplate(tpl);
     }
   };
 
@@ -314,7 +320,8 @@ JSON.stringify(__out);
               ...(enableRemediation ? { remediationCheck } : {}),
             },
           }
-        : {
+        : scenarioType === 'arena-battle'
+        ? {
             title,
             category,
             difficulty,
@@ -329,7 +336,35 @@ JSON.stringify(__out);
               redAttacks: redCards,
               blueDefenses: blueCards,
             },
-          };
+          }
+        : (() => {
+            const starterRange = createInitialTopology('enterprise-dmz');
+            const useTpl =
+              selectedRangeTemplate && selectedRangeTemplate.scenarioType === 'network-range';
+            return {
+              title,
+              category,
+              difficulty,
+              mitreId,
+              cweId,
+              description,
+              solutionHint,
+              scenarioType,
+              configJson: {
+                ...sharedMeta,
+                nodes: useTpl ? selectedRangeTemplate.rangeNodes : starterRange.nodes,
+                links: useTpl ? selectedRangeTemplate.rangeLinks : starterRange.links,
+                wasmScripts: useTpl ? selectedRangeTemplate.wasmScripts || {} : {},
+                winConditions: useTpl
+                  ? selectedRangeTemplate.winConditions
+                  : {
+                      minPostureScore: 80,
+                      maxCompromisedNodes: 0,
+                      requiredBlockedAttacks: 2,
+                    },
+              },
+            };
+          })();
 
     const res = await apiClient.createCustomScenario(payload);
     setPublishMsg(res.message);
@@ -441,13 +476,14 @@ JSON.stringify(__out);
           </div>
         </div>
 
-        {/* 3-Mode Scenario Selector */}
-        <div className="grid grid-cols-3 gap-2">
+        {/* 4-Mode Scenario Selector */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {(
             [
               { id: 'wasm-code', label: 'Code Patch / Wasm Lab', icon: Cpu },
               { id: 'attack-lab', label: 'Web & Network Attack Lab', icon: Crosshair },
               { id: 'arena-battle', label: 'Red vs. Blue Arena', icon: Swords },
+              { id: 'network-range', label: 'Network Range Lab', icon: Network },
             ] as const
           ).map((m) => {
             const Icon = m.icon;
@@ -835,6 +871,29 @@ JSON.stringify(__out);
           </div>
         )}
 
+        {/* MODE 4: NETWORK RANGE LAB */}
+        {scenarioType === 'network-range' && (
+          <div className="p-3 rounded-xl bg-cyber-card border border-cyber-border space-y-2.5 text-xs light-subpanel">
+            <div className="font-bold text-white flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <Network className="w-4 h-4 text-emerald-400" />
+                <span>Visual Network Cyber Range Lab</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('/sandbox?mode=range')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-info/20 border border-info/40 text-info text-[11px] font-semibold"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>Open Visual Range Builder</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              Publishing from this tab initializes an Enterprise DMZ 3-Tier topology with automated win conditions (Posture &gt;= 80%, Compromised = 0, Blocked &gt;= 2). For custom node/cable layouts and Wasm DPI scripts, design directly in the Visual Range Builder and click <strong>Publish Lab</strong>.
+            </p>
+          </div>
+        )}
+
         {previewResult && (
           <div
             className={`p-3 rounded-lg border text-xs font-mono flex items-center gap-2 ${
@@ -909,6 +968,16 @@ JSON.stringify(__out);
                   <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">{sc.mitreId}</span>
                 </div>
                 <p className="text-[11px] text-slate-400 line-clamp-2">{sc.description}</p>
+                {sc.scenarioType === 'network-range' && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/sandbox?mode=range&custom=${encodeURIComponent(sc.id)}`)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-info hover:underline"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>Launch in Visual Range</span>
+                  </button>
+                )}
               </div>
             ))}
           </div>

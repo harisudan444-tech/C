@@ -32,6 +32,12 @@ import {
   ChevronDown,
   ChevronUp,
   Layers,
+  Cpu,
+  Trophy,
+  Share2,
+  CheckCircle2,
+  X,
+  Swords,
 } from 'lucide-react';
 import {
   AclProtocol,
@@ -46,6 +52,7 @@ import {
   HardwareType,
   isValidCidr,
   isValidIpv4,
+  launchAptCampaign,
   LinkMedium,
   NetworkLink,
   NetworkNode,
@@ -59,11 +66,27 @@ import {
   SecurityZone,
   spawnPacket,
   stepSimulation,
+  toggleLinkFault,
   TopologyPresetId,
+  triggerAptLateralPivot,
   updateNodeProperties,
 } from '@/simulation/networkEngine';
+import { downloadPcapFile } from '@/simulation/pcapExporter';
+import {
+  DEFAULT_WASM_PACKET_SCRIPT,
+  evaluateNetworkWinConditions,
+  evaluatePacketWithWasm,
+  NetworkWinConditions,
+  WASM_DPI_TEMPLATES,
+  WasmPacketVerdict,
+} from '@/simulation/wasmPacketHook';
+import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 import { GuideHighlightTarget, TopologyGuideDrawer } from './TopologyGuideDrawer';
+
+interface NetworkSimulatorWorkbenchProps {
+  customScenarioId?: string | null;
+}
 
 const NODE_WIDTH = 180;
 const NODE_HEIGHT = 96;
@@ -107,7 +130,9 @@ const SECURITY_ZONES: SecurityZone[] = [
   'Restricted Vault',
 ];
 
-export const NetworkSimulatorWorkbench: React.FC = () => {
+export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps> = ({
+  customScenarioId = null,
+}) => {
   const [simState, setSimState] = useState<NetworkSimulationState>(() =>
     createInitialTopology('enterprise-dmz')
   );
@@ -169,7 +194,7 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
   } | null>(null);
 
   const [selectedPacketId, setSelectedPacketId] = useState<string | null>(null);
-  const [drawerTab, setDrawerTab] = useState<'sniffer' | 'config' | 'cli' | 'matrix'>('sniffer');
+  const [drawerTab, setDrawerTab] = useState<'sniffer' | 'config' | 'cli' | 'matrix' | 'wasm'>('sniffer');
   const [blockedPulseNodeId, setBlockedPulseNodeId] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
   const [highlightedSection, setHighlightedSection] = useState<GuideHighlightTarget | null>(null);
@@ -179,6 +204,35 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
   const [nocStripOpen, setNocStripOpen] = useState(true);
   const [alertPulseNodeId, setAlertPulseNodeId] = useState<string | null>(null);
   const [highlightedPathIds, setHighlightedPathIds] = useState<string[]>([]);
+  const [aptCampaignActive, setAptCampaignActive] = useState(false);
+
+  // Sprint 8: QuickJS Wasm Packet Script & Instructor Publishing
+  const wasmVerdictsRef = useRef<
+    Record<string, { action: 'ALLOW' | 'DROP' | 'ALERT'; reason: string }>
+  >({});
+  const wasmEvaluatingRef = useRef<Set<string>>(new Set());
+  const wasmEvalStatsRef = useRef({ sumMs: 0, count: 0 });
+  const [avgWasmEvalMs, setAvgWasmEvalMs] = useState(0);
+  const [wasmDraftScript, setWasmDraftScript] = useState<string>(DEFAULT_WASM_PACKET_SCRIPT);
+  const [wasmTestProtocol, setWasmTestProtocol] = useState<PacketProtocol>('SQLI');
+  const [wasmTestResult, setWasmTestResult] = useState<WasmPacketVerdict | null>(null);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [pubTitle, setPubTitle] = useState('Zero-Trust DMZ Defense Challenge');
+  const [pubDifficulty, setPubDifficulty] = useState<'beginner' | 'intermediate' | 'advanced'>('intermediate');
+  const [pubMitre, setPubMitre] = useState('T1190');
+  const [pubCwe, setPubCwe] = useState('CWE-89');
+  const [pubCvss, setPubCvss] = useState(8.8);
+  const [pubDesc, setPubDesc] = useState(
+    'Harden the perimeter WAF/NGFW and attach Wasm DPI scripts to survive the incoming exploit wave.'
+  );
+  const [pubMinPosture, setPubMinPosture] = useState(80);
+  const [pubMaxCompromised, setPubMaxCompromised] = useState(0);
+  const [pubReqBlocked, setPubReqBlocked] = useState(2);
+  const [pubStatus, setPubStatus] = useState<string | null>(null);
+  const [activeChallenge, setActiveChallenge] = useState<{
+    scenario: CustomScenarioRecord;
+    winConditions: NetworkWinConditions;
+  } | null>(null);
   const [sparkline, setSparkline] = useState<{ clean: number; malicious: number }[]>([
     { clean: 1, malicious: 0 },
     { clean: 2, malicious: 1 },
@@ -231,6 +285,185 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
   }, [showBlastRadius, selectedNodeId, simState.nodes, simState.links]);
 
   const postureAudit = useMemo(() => computePostureScore(simState), [simState]);
+
+  const winStatus = useMemo(() => {
+    if (!activeChallenge) return null;
+    return evaluateNetworkWinConditions(simState, activeChallenge.winConditions);
+  }, [simState, activeChallenge]);
+
+  // Load custom published 'network-range' scenario if customScenarioId is provided
+  useEffect(() => {
+    if (!customScenarioId) {
+      setActiveChallenge(null);
+      return;
+    }
+    void apiClient.fetchCustomScenarios().then((list) => {
+      const match = list.find((s) => s.id === customScenarioId);
+      if (!match || match.scenarioType !== 'network-range') return;
+      const cfg = (match.configJson || {}) as Record<string, unknown>;
+      const nodes = Array.isArray(cfg.nodes) ? (cfg.nodes as NetworkNode[]) : [];
+      const links = Array.isArray(cfg.links) ? (cfg.links as NetworkLink[]) : [];
+      const wasmScripts = (cfg.wasmScripts || {}) as Record<string, string>;
+      const hydratedNodes = nodes.map((n) =>
+        wasmScripts[n.id] ? { ...n, wasmScript: wasmScripts[n.id], wasmActive: true } : n
+      );
+      if (hydratedNodes.length > 0) {
+        setSimState((prev) => ({
+          ...prev,
+          nodes: hydratedNodes,
+          links,
+          packets: [],
+          packetHistory: [],
+          stats: { totalSent: 0, delivered: 0, blocked: 0, alerted: 0 },
+        }));
+        setSelectedNodeId(hydratedNodes[0].id);
+        setPktSrcId(hydratedNodes.find((n) => n.type === 'attacker')?.id || hydratedNodes[0].id);
+        setPktDstId(
+          hydratedNodes.find((n) => n.type === 'database')?.id ||
+            hydratedNodes[hydratedNodes.length - 1].id
+        );
+      }
+      const wc = (cfg.winConditions || {}) as Partial<NetworkWinConditions>;
+      setActiveChallenge({
+        scenario: match,
+        winConditions: {
+          minPostureScore: typeof wc.minPostureScore === 'number' ? wc.minPostureScore : 80,
+          maxCompromisedNodes: typeof wc.maxCompromisedNodes === 'number' ? wc.maxCompromisedNodes : 0,
+          requiredBlockedAttacks:
+            typeof wc.requiredBlockedAttacks === 'number' ? wc.requiredBlockedAttacks : 2,
+        },
+      });
+    });
+  }, [customScenarioId]);
+
+  // Sync draft Wasm script when selected node changes
+  useEffect(() => {
+    if (selectedNode?.wasmScript) {
+      setWasmDraftScript(selectedNode.wasmScript);
+    }
+  }, [selectedNode?.id]);
+
+  // Evaluate in-flight packets against QuickJS Wasm hooks attached to nodes
+  useEffect(() => {
+    if (simState.packets.length === 0) return;
+    const wasmNodes = simState.nodes.filter((n) => n.wasmActive && n.wasmScript);
+    if (wasmNodes.length === 0) return;
+
+    for (const pkt of simState.packets) {
+      if (pkt.verdict !== 'in-flight') continue;
+      for (const wNode of wasmNodes) {
+        if (!pkt.pathNodeIds.includes(wNode.id)) continue;
+        const key = `${pkt.id}:${wNode.id}`;
+        if (wasmVerdictsRef.current[key] || wasmEvaluatingRef.current.has(key)) continue;
+        wasmEvaluatingRef.current.add(key);
+        void evaluatePacketWithWasm(wNode.wasmScript!, pkt, wNode).then((verdict) => {
+          wasmVerdictsRef.current[key] = { action: verdict.action, reason: verdict.reason };
+          wasmEvaluatingRef.current.delete(key);
+          if (typeof verdict.executionTimeMs === 'number') {
+            wasmEvalStatsRef.current.sumMs += verdict.executionTimeMs;
+            wasmEvalStatsRef.current.count += 1;
+            setAvgWasmEvalMs(wasmEvalStatsRef.current.sumMs / wasmEvalStatsRef.current.count);
+          }
+        });
+      }
+    }
+  }, [simState.packets, simState.nodes]);
+
+  const handleTestWasmScript = async () => {
+    const targetNode = selectedNode || simState.nodes[0];
+    if (!targetNode) return;
+    const preset = PROTOCOL_PRESETS[wasmTestProtocol];
+    const samplePkt: NetworkPacket = {
+      id: 'sample-dry-run',
+      seq: 0,
+      timestamp: '00:00:00',
+      srcNodeId: 'n-att',
+      dstNodeId: targetNode.id,
+      pathNodeIds: ['n-att', targetNode.id],
+      currentHopIndex: 0,
+      srcIp: '203.0.113.50',
+      dstIp: targetNode.ip,
+      srcPort: 44444,
+      dstPort: preset.dstPort,
+      protocol: wasmTestProtocol,
+      httpMethod: preset.httpMethod,
+      payload: preset.payload,
+      mitreId: preset.mitreId,
+      progress: 0,
+      verdict: 'in-flight',
+      hexDump: '',
+    };
+    const res = await evaluatePacketWithWasm(wasmDraftScript, samplePkt, targetNode);
+    setWasmTestResult(res);
+  };
+
+  const handleToggleWasmOnSelectedNode = () => {
+    if (!selectedNode) return;
+    pushUndo(simState);
+    const nextActive = !selectedNode.wasmActive;
+    updateSelectedNode((n) => ({
+      ...n,
+      wasmScript: wasmDraftScript,
+      wasmActive: nextActive,
+    }));
+  };
+
+  const handleLaunchAttackWave = () => {
+    const src = simState.nodes.find((n) => n.type === 'attacker') || simState.nodes[0];
+    const dst =
+      simState.nodes.find((n) => n.type === 'database') ||
+      simState.nodes.find((n) => n.type === 'web-server') ||
+      simState.nodes[simState.nodes.length - 1];
+    if (!src || !dst || src.id === dst.id) return;
+    const wave: PacketProtocol[] = ['SQLI', 'SSRF', 'DNS_TUNNEL', 'C2_BEACON'];
+    setSimState((prev) => {
+      let cur = prev;
+      for (const proto of wave) {
+        cur = spawnPacket(cur, { srcNodeId: src.id, dstNodeId: dst.id, protocol: proto });
+      }
+      return cur;
+    });
+  };
+
+  const handlePublishTopology = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const wasmScripts: Record<string, string> = {};
+    for (const n of simState.nodes) {
+      if (n.wasmActive && n.wasmScript) {
+        wasmScripts[n.id] = n.wasmScript;
+      }
+    }
+    const res = await apiClient.createCustomScenario({
+      title: pubTitle,
+      category: 'network',
+      difficulty: pubDifficulty,
+      mitreId: pubMitre,
+      cweId: pubCwe,
+      description: pubDesc,
+      scenarioType: 'network-range',
+      solutionHint: `Achieve posture >= ${pubMinPosture}%, keep compromised hosts <= ${pubMaxCompromised}, and block >= ${pubReqBlocked} attacks.`,
+      configJson: {
+        cvssScore: Number(pubCvss),
+        cvssVector: 'AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N',
+        nodes: simState.nodes,
+        links: simState.links,
+        wasmScripts,
+        attackWaves: ['SQLI', 'SSRF', 'DNS_TUNNEL', 'C2_BEACON'],
+        winConditions: {
+          minPostureScore: Number(pubMinPosture),
+          maxCompromisedNodes: Number(pubMaxCompromised),
+          requiredBlockedAttacks: Number(pubReqBlocked),
+        },
+      },
+    });
+    setPubStatus(res.message);
+    if (res.success) {
+      setTimeout(() => {
+        setPublishOpen(false);
+        setPubStatus(null);
+      }, 1500);
+    }
+  };
 
   // 1s NOC Telemetry Sparkline & Packets/sec Sampler
   useEffect(() => {
@@ -294,10 +527,14 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
     e.target.value = '';
   };
 
-  const handleFocusSiemAlert = (sourceNodeId: string, pathNodeIds?: string[]) => {
+  const handleFocusSiemAlert = (sourceNodeId: string, pathNodeIds?: string[], code?: string) => {
     setSelectedNodeId(sourceNodeId);
     setAlertPulseNodeId(sourceNodeId);
     setHighlightedPathIds(pathNodeIds || []);
+    const target = simState.nodes.find((n) => n.id === sourceNodeId);
+    if (code?.startsWith('WASM_DPI') || target?.wasmActive) {
+      setDrawerTab('wasm');
+    }
     setTimeout(() => {
       setAlertPulseNodeId(null);
       setHighlightedPathIds([]);
@@ -413,7 +650,7 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
     const timer = setInterval(() => {
       setSimState((prev) => {
         if (prev.packets.length === 0) return prev;
-        const next = stepSimulation(prev, 3.2 * speed);
+        const next = stepSimulation(prev, 3.2 * speed, wasmVerdictsRef.current);
         const newlyBlocked = next.packetHistory.find(
           (p) =>
             p.verdict === 'blocked' &&
@@ -428,6 +665,15 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
     }, 60);
     return () => clearInterval(timer);
   }, [isPlaying, speed]);
+
+  // Stage 2 Autonomous Lateral Pivot when APT Campaign is active and an internal host is compromised
+  useEffect(() => {
+    if (!aptCampaignActive || !isPlaying) return;
+    const timer = setInterval(() => {
+      setSimState((prev) => triggerAptLateralPivot(prev));
+    }, 3200);
+    return () => clearInterval(timer);
+  }, [aptCampaignActive, isPlaying]);
 
   // Auto-Traffic Generator
   useEffect(() => {
@@ -921,6 +1167,14 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
           </button>
           <button
             type="button"
+            onClick={() => setPublishOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-defender text-white hover:bg-defender/90 font-sans font-bold text-xs transition-all"
+          >
+            <Share2 className="w-3.5 h-3.5" />
+            <span>Publish Lab</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setGuideOpen(true)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info/15 border border-info/40 text-info hover:bg-info/25 font-sans font-bold text-xs transition-all"
           >
@@ -930,6 +1184,191 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
         </div>
       </div>
 
+      {/* Publish Topology as Cyber Range Lab Modal */}
+      {publishOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <form
+            onSubmit={handlePublishTopology}
+            className="w-full max-w-lg rounded-2xl bg-cyber-panel border border-cyber-border p-5 space-y-3 shadow-2xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Share2 className="w-4 h-4 text-defender" />
+                <span>Publish Topology as Cyber Range Lab</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPublishOpen(false)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-slate-300 mb-1">Lab Title</label>
+              <input
+                type="text"
+                required
+                value={pubTitle}
+                onChange={(e) => setPubTitle(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white"
+              />
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="block text-slate-300 mb-1">Difficulty</label>
+                <select
+                  value={pubDifficulty}
+                  onChange={(e) => setPubDifficulty(e.target.value as typeof pubDifficulty)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white"
+                >
+                  <option value="beginner">Beginner</option>
+                  <option value="intermediate">Intermediate</option>
+                  <option value="advanced">Advanced</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-slate-300 mb-1">MITRE</label>
+                <input
+                  type="text"
+                  value={pubMitre}
+                  onChange={(e) => setPubMitre(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 mb-1">CWE</label>
+                <input
+                  type="text"
+                  value={pubCwe}
+                  onChange={(e) => setPubCwe(e.target.value)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-300 mb-1">CVSS</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  step={0.1}
+                  value={pubCvss}
+                  onChange={(e) => setPubCvss(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-slate-300 mb-1">Mission Description</label>
+              <textarea
+                rows={2}
+                required
+                value={pubDesc}
+                onChange={(e) => setPubDesc(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                  Min Posture %
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={pubMinPosture}
+                  onChange={(e) => setPubMinPosture(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                  Max Compromised
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={10}
+                  value={pubMaxCompromised}
+                  onChange={(e) => setPubMaxCompromised(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                  Req. Blocked
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={pubReqBlocked}
+                  onChange={(e) => setPubReqBlocked(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-white font-mono"
+                />
+              </div>
+            </div>
+            {pubStatus && (
+              <div className="p-2 rounded bg-info/15 border border-info/40 text-info font-mono">
+                {pubStatus}
+              </div>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPublishOpen(false)}
+                className="px-3 py-1.5 rounded-lg bg-cyber-card border border-cyber-border text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 rounded-lg bg-defender text-white font-bold"
+              >
+                Publish Network Range Lab
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Active Network Range Challenge Objective & Win-Condition HUD */}
+      {activeChallenge && winStatus && (
+        <div className="p-3.5 rounded-xl bg-cyber-panel border border-info/50 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 font-bold text-white">
+              <Trophy className={`w-4 h-4 ${winStatus.passed ? 'text-emerald-400' : 'text-amber-300'}`} />
+              <span>Challenge: {activeChallenge.scenario.title}</span>
+              {winStatus.passed && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono">
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span>OBJECTIVES PASSED (+150 XP)</span>
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 font-mono text-[11px]">
+              <span className={winStatus.postureOk ? 'text-emerald-300' : 'text-amber-300'}>
+                Posture: {winStatus.postureScore}% / {activeChallenge.winConditions.minPostureScore}%
+              </span>
+              <span className={winStatus.compromisedOk ? 'text-emerald-300' : 'text-rose-300'}>
+                Compromised: {winStatus.compromisedCount} / max {activeChallenge.winConditions.maxCompromisedNodes}
+              </span>
+              <span className={winStatus.blockedOk ? 'text-emerald-300' : 'text-amber-300'}>
+                Blocked Attacks: {winStatus.blockedCount} / {activeChallenge.winConditions.requiredBlockedAttacks}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleLaunchAttackWave}
+            className="px-3 py-1.5 rounded-lg bg-attacker text-white font-bold hover:bg-attacker/90"
+          >
+            Launch Attack Wave (4 PDUs)
+          </button>
+        </div>
+      )}
+
       {/* Collapsible Live NOC Telemetry Strip & Architecture Posture Score */}
       <div className="rounded-xl bg-cyber-panel border border-cyber-border overflow-hidden">
         <button
@@ -937,13 +1376,19 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
           onClick={() => setNocStripOpen((o) => !o)}
           className="w-full px-4 py-2 bg-cyber-card/70 flex flex-wrap items-center justify-between gap-2 text-xs"
         >
-          <div className="flex items-center gap-3 font-mono">
+          <div className="flex flex-wrap items-center gap-3 font-mono">
             <span className="font-bold text-info">NOC LIVE TELEMETRY</span>
             <span className="text-slate-300">
               Throughput: <strong className="text-white">{packetsPerSec} pkt/s</strong>
             </span>
             <span className="text-cyan-300">
               Blocked Exploits: <strong>{simState.stats.blocked}</strong>
+            </span>
+            <span className="text-purple-300">
+              Wasm DPI Drops: <strong>{simState.stats.wasmDrops || 0}</strong>
+            </span>
+            <span className="text-slate-300">
+              Avg Wasm Eval: <strong className="text-white">{avgWasmEvalMs.toFixed(1)}ms</strong>
             </span>
             <span
               className={`px-2 py-0.5 rounded border font-bold ${
@@ -1057,6 +1502,26 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
         >
           <Send className="w-3.5 h-3.5" />
           <span>Send Packet</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setAptCampaignActive((active) => {
+              const next = !active;
+              if (next) setSimState((prev) => launchAptCampaign(prev));
+              return next;
+            });
+          }}
+          disabled={simState.nodes.length < 2}
+          className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border font-bold text-xs transition-all ${
+            aptCampaignActive
+              ? 'bg-rose-600 text-white border-rose-400 animate-pulse'
+              : 'bg-cyber-card border-rose-500/40 text-rose-300 hover:bg-rose-500/20'
+          }`}
+        >
+          <Swords className="w-3.5 h-3.5" />
+          <span>{aptCampaignActive ? 'APT Lateral Pivot Active' : 'Launch Multi-Stage APT Campaign'}</span>
         </button>
 
         <div className="ml-auto flex items-center gap-1.5 text-[11px]">
@@ -1224,19 +1689,49 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
             </div>
           )}
 
-          {/* Selected Link Disconnect Pill */}
+          {/* Selected Link Disconnect & Fault Injection Pill */}
           {selectedLink && (
-            <div className="absolute top-3 left-3 z-20 flex items-center gap-2 bg-cyber-card/95 px-3 py-1.5 rounded-xl border border-cyan-400/50 text-xs font-mono shadow-lg">
+            <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 bg-cyber-card/95 px-3 py-1.5 rounded-xl border border-cyan-400/50 text-xs font-mono shadow-lg">
               <span className="text-cyan-300">
-                Link: {selectedLink.srcPort} ↔ {selectedLink.dstPort} ({selectedLink.medium})
+                Link: {selectedLink.srcPort} ↔ {selectedLink.dstPort} ({selectedLink.faultMode && selectedLink.faultMode !== 'none' ? selectedLink.faultMode.toUpperCase() : selectedLink.medium})
               </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setSimState((prev) =>
+                    toggleLinkFault(
+                      prev,
+                      selectedLink.id,
+                      selectedLink.faultMode === 'down' ? 'none' : 'down'
+                    )
+                  )
+                }
+                className="px-2 py-0.5 rounded bg-cyber-panel border border-amber-400/40 text-amber-300 text-[11px] font-bold"
+              >
+                {selectedLink.faultMode === 'down' ? 'Set Admin UP' : 'Set Admin DOWN'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSimState((prev) =>
+                    toggleLinkFault(
+                      prev,
+                      selectedLink.id,
+                      selectedLink.faultMode === 'packet-loss' ? 'none' : 'packet-loss'
+                    )
+                  )
+                }
+                className="px-2 py-0.5 rounded bg-cyber-panel border border-rose-400/40 text-rose-300 text-[11px] font-bold"
+              >
+                {selectedLink.faultMode === 'packet-loss' ? 'Clear Loss' : 'Inject Loss'}
+              </button>
               <button
                 type="button"
                 onClick={() => handleDeleteLink(selectedLink.id)}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-attacker text-white text-[11px] font-bold"
               >
                 <Unlink className="w-3 h-3" />
-                <span>Disconnect Cable</span>
+                <span>Disconnect</span>
               </button>
             </div>
           )}
@@ -1330,15 +1825,22 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
                   const isAlertPath =
                     highlightedPathIds.includes(link.srcNodeId) &&
                     highlightedPathIds.includes(link.dstNodeId);
-                  const stroke = isAlertPath
-                    ? '#f43f5e'
-                    : isLinkSelected
-                      ? '#22d3ee'
-                      : link.medium === 'fiber'
-                        ? '#38bdf8'
-                        : link.medium === 'encrypted-vpn'
-                          ? '#a855f7'
-                          : '#64748b';
+                  const isFaultDown = link.adminUp === false || link.faultMode === 'down';
+                  const isFaultDegraded =
+                    link.faultMode === 'packet-loss' || link.faultMode === 'high-latency';
+                  const stroke = isFaultDown
+                    ? '#ef4444'
+                    : isFaultDegraded
+                      ? '#f59e0b'
+                      : isAlertPath
+                        ? '#f43f5e'
+                        : isLinkSelected
+                          ? '#22d3ee'
+                          : link.medium === 'fiber'
+                            ? '#38bdf8'
+                            : link.medium === 'encrypted-vpn'
+                              ? '#a855f7'
+                              : '#64748b';
                   const mx = (cs.x + cd.x) / 2;
                   const my = (cs.y + cd.y) / 2;
                   const pathD = `M ${cs.x} ${cs.y} C ${mx} ${cs.y}, ${mx} ${cd.y}, ${cd.x} ${cd.y}`;
@@ -1658,6 +2160,13 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* WASM DPI ACTIVE badge */}
+                    {node.wasmActive && (
+                      <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded bg-purple-600 text-white text-[8px] font-mono font-bold tracking-wider shadow">
+                        WASM DPI ACTIVE
+                      </span>
+                    )}
+
                     {/* Interactive Port Handles */}
                     <div className="flex items-center justify-center gap-1 pt-1">
                       {node.interfaces.slice(0, 4).map((portName) => (
@@ -1855,6 +2364,18 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
               <Table2 className="w-3.5 h-3.5" />
               <span>Interface &amp; Link Matrix</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setDrawerTab('wasm')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-bold ${
+                drawerTab === 'wasm'
+                  ? 'bg-purple-600 text-white'
+                  : 'text-slate-300 hover:text-white light-pill'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              <span>Wasm Packet Script</span>
+            </button>
           </div>
         </div>
 
@@ -1920,14 +2441,36 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
               </div>
 
               <div className="lg:col-span-5 space-y-2">
-                <div className="text-xs font-bold text-white font-mono">
-                  Decoded L2–L7 Frame Inspector
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-white font-mono">
+                    Decoded L2–L7 Frame Inspector
+                  </div>
+                  <button
+                    type="button"
+                    disabled={simState.packetHistory.length === 0}
+                    onClick={() => downloadPcapFile(simState.packetHistory)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-info/20 border border-info/40 text-info hover:bg-info/30 text-[11px] font-mono font-bold disabled:opacity-40"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>Export .pcap</span>
+                  </button>
                 </div>
                 {selectedPacket ? (
-                  <div className="p-3 rounded-lg terminal-surface text-[11px] font-mono space-y-2 max-h-52 overflow-y-auto">
+                  <div className="p-3 rounded-lg terminal-surface text-[11px] font-mono space-y-1.5 max-h-52 overflow-y-auto">
                     <div className="text-cyan-300">
-                      L3/L4: {selectedPacket.srcIp}:{selectedPacket.srcPort} → {selectedPacket.dstIp}:
+                      Pre-NAT: {selectedPacket.srcIp}:{selectedPacket.srcPort} → {selectedPacket.dstIp}:
                       {selectedPacket.dstPort} ({selectedPacket.httpMethod})
+                    </div>
+                    {selectedPacket.natSrcIp && (
+                      <div className="text-amber-300">
+                        Post-NAT: {selectedPacket.natSrcIp}:{selectedPacket.srcPort} →{' '}
+                        {selectedPacket.natDstIp || selectedPacket.dstIp}:{selectedPacket.dstPort}
+                      </div>
+                    )}
+                    <div className="text-slate-300">
+                      TTL: {selectedPacket.ttl ?? 64} | TCP State:{' '}
+                      {selectedPacket.tcpState || 'STATELESS'}
+                      {selectedPacket.failureCode ? ` | Fault: ${selectedPacket.failureCode}` : ''}
                     </div>
                     {selectedPacket.blockReason && (
                       <div className="text-emerald-300">Policy: {selectedPacket.blockReason}</div>
@@ -2358,7 +2901,7 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
                     <button
                       key={al.id}
                       type="button"
-                      onClick={() => handleFocusSiemAlert(al.sourceNodeId, al.pathNodeIds)}
+                      onClick={() => handleFocusSiemAlert(al.sourceNodeId, al.pathNodeIds, al.code)}
                       className="w-full text-left px-2 py-1 rounded bg-cyber-panel/80 hover:bg-rose-500/20 text-[11px] text-rose-200 transition-colors"
                     >
                       [{al.timestamp}] {al.severity} {al.code}: {al.message}
@@ -2467,6 +3010,106 @@ export const NetworkSimulatorWorkbench: React.FC = () => {
                       )}
                     </tbody>
                   </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 5: QUICKJS WASM PACKET SCRIPT */}
+          {drawerTab === 'wasm' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
+              <div className="lg:col-span-7 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-white flex items-center gap-1.5">
+                    <Cpu className="w-4 h-4 text-purple-400" />
+                    <span>QuickJS Wasm DPI Script ({selectedNode?.hostname || 'No node selected'})</span>
+                  </span>
+                  {selectedNode && (
+                    <button
+                      type="button"
+                      onClick={handleToggleWasmOnSelectedNode}
+                      className={`px-3 py-1 rounded-lg font-bold text-[11px] border ${
+                        selectedNode.wasmActive
+                          ? 'bg-purple-600 text-white border-purple-400'
+                          : 'bg-cyber-card border-cyber-border text-slate-200 hover:border-purple-400 light-pill'
+                      }`}
+                    >
+                      {selectedNode.wasmActive ? 'WASM DPI ACTIVE (Click to Disable)' : 'Activate on Selected Node'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {WASM_DPI_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => setWasmDraftScript(tpl.code)}
+                      className="px-2 py-1 rounded bg-cyber-card border border-cyber-border hover:border-purple-400 text-[10px] font-mono text-slate-200 light-pill"
+                    >
+                      {tpl.label}
+                    </button>
+                  ))}
+                </div>
+
+                <textarea
+                  rows={8}
+                  value={wasmDraftScript}
+                  onChange={(e) => setWasmDraftScript(e.target.value)}
+                  className="w-full p-3 rounded-lg code-surface border border-cyber-border font-mono text-[11px]"
+                />
+              </div>
+
+              <div className="lg:col-span-5 space-y-3">
+                <div className="p-3 rounded-xl bg-cyber-card border border-cyber-border space-y-2.5 light-subpanel">
+                  <div className="font-bold text-white">Dry-Run Test in Isolated Wasm VM</div>
+                  <div className="flex gap-2">
+                    <select
+                      value={wasmTestProtocol}
+                      onChange={(e) => setWasmTestProtocol(e.target.value as PacketProtocol)}
+                      className="flex-1 px-2.5 py-1.5 rounded bg-cyber-panel border border-cyber-border text-amber-300 font-mono"
+                    >
+                      {PROTOCOLS.map((pr) => (
+                        <option key={pr} value={pr}>
+                          Sample {pr} PDU
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleTestWasmScript}
+                      className="px-3 py-1.5 rounded-lg bg-purple-600 text-white font-bold hover:bg-purple-500"
+                    >
+                      Test Script on Sample PDU
+                    </button>
+                  </div>
+
+                  {wasmTestResult && (
+                    <div className="p-3 rounded-lg terminal-surface font-mono text-[11px] space-y-1">
+                      <div>
+                        Verdict:{' '}
+                        <strong
+                          className={
+                            wasmTestResult.action === 'DROP'
+                              ? 'text-rose-400'
+                              : wasmTestResult.action === 'ALERT'
+                                ? 'text-amber-300'
+                                : 'text-emerald-400'
+                          }
+                        >
+                          {wasmTestResult.action}
+                        </strong>
+                        {wasmTestResult.fallback && ' (fallback)'}
+                      </div>
+                      <div className="text-slate-300">Reason: {wasmTestResult.reason}</div>
+                      {wasmTestResult.executionTimeMs !== undefined && (
+                        <div className="text-slate-400 text-[10px]">
+                          Wasm Time: {wasmTestResult.executionTimeMs.toFixed(2)}ms | Heap:{' '}
+                          {wasmTestResult.memoryUsedBytes ?? 0} B
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

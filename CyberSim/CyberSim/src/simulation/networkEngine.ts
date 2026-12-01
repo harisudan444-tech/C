@@ -71,6 +71,8 @@ export interface NetworkNode {
   listeningPorts: number[];
   health: number;
   compromised: boolean;
+  wasmScript?: string;
+  wasmActive?: boolean;
   policies: NodePolicies;
 }
 
@@ -83,6 +85,9 @@ export interface NetworkLink {
   medium: LinkMedium;
   bandwidth: '1Gbps' | '10Gbps';
   latencyMs: number;
+  adminUp?: boolean;
+  faultMode?: 'none' | 'down' | 'high-latency' | 'packet-loss';
+  packetLossPct?: number;
 }
 
 export interface NetworkPacket {
@@ -95,6 +100,11 @@ export interface NetworkPacket {
   currentHopIndex: number;
   srcIp: string;
   dstIp: string;
+  natSrcIp?: string;
+  natDstIp?: string;
+  ttl?: number;
+  tcpState?: 'SYN' | 'SYN-ACK' | 'ACK' | 'ESTABLISHED' | 'SYN_RECV_FLOOD';
+  failureCode?: 'ARP_TIMEOUT' | 'NO_ROUTE_TO_HOST' | 'TTL_EXCEEDED' | 'PACKET_LOSS';
   srcPort: number;
   dstPort: number;
   protocol: PacketProtocol;
@@ -159,6 +169,7 @@ export interface NetworkSimulationState {
     delivered: number;
     blocked: number;
     alerted: number;
+    wasmDrops?: number;
   };
   interfaceStats?: Record<string, InterfaceCounter>;
   linkStats?: Record<string, LinkCounter>;
@@ -459,6 +470,8 @@ export function createHardwareNode(
     listeningPorts: overrides.listeningPorts || [...tpl.listeningPorts],
     health: overrides.health ?? 100,
     compromised: overrides.compromised ?? false,
+    wasmScript: overrides.wasmScript,
+    wasmActive: overrides.wasmActive ?? false,
     policies: overrides.policies || createDefaultPolicies(type),
   };
 }
@@ -554,6 +567,7 @@ export function findShortestPath(
   const adj = new Map<string, string[]>();
   for (const id of nodeSet) adj.set(id, []);
   for (const l of links) {
+    if (l.adminUp === false || l.faultMode === 'down') continue;
     if (nodeSet.has(l.srcNodeId) && nodeSet.has(l.dstNodeId)) {
       adj.get(l.srcNodeId)!.push(l.dstNodeId);
       adj.get(l.dstNodeId)!.push(l.srcNodeId);
@@ -725,13 +739,50 @@ export function spawnPacket(
   const dst = state.nodes.find((n) => n.id === opts.dstNodeId);
   if (!src || !dst) return state;
 
-  const pathNodeIds = findShortestPath(state.nodes, state.links, src.id, dst.id);
-  if (pathNodeIds.length < 2) return state;
-
   const preset = PROTOCOL_PRESETS[opts.protocol];
   const payload = opts.payload ?? preset.payload;
   const dstPort = opts.dstPort ?? preset.dstPort;
   const seq = state.nextSeq;
+  const pathNodeIds = findShortestPath(state.nodes, state.links, src.id, dst.id);
+
+  if (pathNodeIds.length < 2) {
+    if (src.id === dst.id) return state;
+    const failedPkt: NetworkPacket = {
+      id: `pkt-${seq}-${Date.now().toString(36)}`,
+      seq,
+      timestamp: new Date().toISOString().slice(11, 23),
+      srcNodeId: src.id,
+      dstNodeId: dst.id,
+      pathNodeIds: [src.id],
+      currentHopIndex: 0,
+      srcIp: src.ip,
+      dstIp: dst.ip,
+      ttl: 64,
+      tcpState: opts.protocol === 'SYN_FLOOD' ? 'SYN_RECV_FLOOD' : 'SYN',
+      failureCode: 'NO_ROUTE_TO_HOST',
+      srcPort: 40000 + (seq % 20000),
+      dstPort,
+      protocol: opts.protocol,
+      httpMethod: preset.httpMethod,
+      payload,
+      mitreId: preset.mitreId,
+      progress: 0,
+      verdict: 'blocked',
+      blockedByNodeId: src.id,
+      blockReason: `NO_ROUTE_TO_HOST: No active UP link path from ${src.hostname} to ${dst.hostname}`,
+      hexDump: toHexDump(payload),
+    };
+    return {
+      ...state,
+      packetHistory: [failedPkt, ...state.packetHistory].slice(0, 120),
+      nextSeq: seq + 1,
+      stats: {
+        ...state.stats,
+        totalSent: state.stats.totalSent + 1,
+        blocked: state.stats.blocked + 1,
+      },
+    };
+  }
 
   const packet: NetworkPacket = {
     id: `pkt-${seq}-${Date.now().toString(36)}`,
@@ -743,6 +794,8 @@ export function spawnPacket(
     currentHopIndex: 0,
     srcIp: src.ip,
     dstIp: dst.ip,
+    ttl: 64,
+    tcpState: opts.protocol === 'SYN_FLOOD' ? 'SYN_RECV_FLOOD' : 'SYN',
     srcPort: 40000 + (seq % 20000),
     dstPort,
     protocol: opts.protocol,
@@ -795,6 +848,18 @@ export function computePostureScore(state: NetworkSimulationState): PostureAudit
   }
   if (hasDpi) score += 8;
   if (hasDeceptionOrVpn) score += 5;
+
+  const hasPerimeterWasm = state.nodes.some(
+    (n) => (n.type === 'waf' || n.type === 'firewall') && n.wasmActive && n.wasmScript
+  );
+  const hasIdentityWasm = state.nodes.some(
+    (n) => n.type === 'iam-idp' && n.wasmActive && n.wasmScript
+  );
+  if (hasPerimeterWasm && hasIdentityWasm) {
+    score += 10;
+  } else {
+    findings.push('Enable Wasm DPI on both Perimeter (WAF/NGFW) and Identity (IAM/IdP) for +10% bonus');
+  }
 
   // Penalize direct WAN/Attacker -> Database/IdP links without intermediate inspection
   const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
@@ -863,13 +928,15 @@ export function getReachableBlastRadius(
 
 export function stepSimulation(
   state: NetworkSimulationState,
-  deltaProgress = 12
+  deltaProgress = 12,
+  wasmVerdicts: Record<string, { action: 'ALLOW' | 'DROP' | 'ALERT'; reason: string }> = {}
 ): NetworkSimulationState {
   if (state.packets.length === 0) return state;
 
   let deliveredDelta = 0;
   let blockedDelta = 0;
   let alertedDelta = 0;
+  let wasmDropsDelta = 0;
   const nextNodes = state.nodes.map((n) => ({ ...n }));
   const nodeMap = new Map(nextNodes.map((n) => [n.id, n]));
   const updatedPackets: NetworkPacket[] = [];
@@ -903,16 +970,43 @@ export function stepSimulation(
       Math.floor((nextProgress / 100) * totalHops)
     );
 
-    // Record TX/RX interface and link counters for newly traversed hops
+    // Record TX/RX interface, TTL decrement, NAT, VLAN/subnet checks, and link faults
+    let nextTtl = pkt.ttl ?? 64;
+    let nextNatSrcIp = pkt.natSrcIp;
+    let nextNatDstIp = pkt.natDstIp;
+    let hopFault: { nodeId: string; reason: string; code: NetworkPacket['failureCode'] } | null = null;
+
     for (let h = prevHopIndex; h < hopIndex; h++) {
       const aId = pkt.pathNodeIds[h];
       const bId = pkt.pathNodeIds[h + 1];
+      const aNode = nodeMap.get(aId);
+      const bNode = nodeMap.get(bId);
       const link = state.links.find(
         (l) =>
           (l.srcNodeId === aId && l.dstNodeId === bId) ||
           (l.srcNodeId === bId && l.dstNodeId === aId)
       );
       if (link) {
+        if (link.adminUp === false || link.faultMode === 'down') {
+          hopFault = {
+            nodeId: aId,
+            code: 'NO_ROUTE_TO_HOST',
+            reason: `NO_ROUTE_TO_HOST: Link ${link.srcPort}↔${link.dstPort} is Admin DOWN`,
+          };
+          break;
+        }
+        if (
+          link.faultMode === 'packet-loss' ||
+          (link.packetLossPct && (link.packetLossPct >= 100 || pkt.seq % 3 === 0))
+        ) {
+          hopFault = {
+            nodeId: bId,
+            code: 'PACKET_LOSS',
+            reason: `PACKET_LOSS: Frame dropped on degraded link ${link.srcPort}↔${link.dstPort}`,
+          };
+          break;
+        }
+
         const aPort = link.srcNodeId === aId ? link.srcPort : link.dstPort;
         const bPort = link.srcNodeId === bId ? link.srcPort : link.dstPort;
         bumpIf(aId, aPort, 'tx');
@@ -924,11 +1018,55 @@ export function stepSimulation(
           mbps: Math.min(980, curLink.frames * 12 + 24),
         };
       }
+
+      if (aNode && bNode) {
+        const isGateway = (n: NetworkNode) =>
+          n.type === 'router' || n.type === 'firewall' || n.type === 'vpn-gateway' || n.type === 'load-balancer';
+        if (!isGateway(aNode) && !isGateway(bNode) && aNode.vlan && bNode.vlan && aNode.vlan !== bNode.vlan) {
+          hopFault = {
+            nodeId: bId,
+            code: 'ARP_TIMEOUT',
+            reason: `ARP_TIMEOUT: VLAN mismatch (${aNode.vlan} vs ${bNode.vlan}) without L3 gateway`,
+          };
+          break;
+        }
+        if (bNode.type === 'router' || bNode.type === 'firewall' || bNode.type === 'vpn-gateway') {
+          nextTtl = Math.max(0, nextTtl - 1);
+          if (nextTtl <= 0) {
+            hopFault = {
+              nodeId: bId,
+              code: 'TTL_EXCEEDED',
+              reason: `TTL_EXCEEDED: Packet TTL reached 0 at ${bNode.hostname}`,
+            };
+            break;
+          }
+          nextNatSrcIp = bNode.ip;
+          nextNatDstIp = pkt.dstIp;
+        }
+      }
     }
 
+    const nextTcpState: NetworkPacket['tcpState'] =
+      pkt.protocol === 'SYN_FLOOD'
+        ? 'SYN_RECV_FLOOD'
+        : nextProgress >= 100
+          ? 'ESTABLISHED'
+          : nextProgress >= 60
+            ? 'ACK'
+            : nextProgress >= 30
+              ? 'SYN-ACK'
+              : 'SYN';
+
     // Check every node entered up to hopIndex
-    let blockedResult: { nodeId: string; reason: string } | null = null;
-    for (let i = 0; i <= hopIndex; i++) {
+    let blockedResult: {
+      nodeId: string;
+      reason: string;
+      isWasmDrop?: boolean;
+      failureCode?: NetworkPacket['failureCode'];
+    } | null = hopFault
+      ? { nodeId: hopFault.nodeId, reason: hopFault.reason, failureCode: hopFault.code }
+      : null;
+    for (let i = 0; !blockedResult && i <= hopIndex; i++) {
       const hopNode = nodeMap.get(pkt.pathNodeIds[i]);
       if (!hopNode) continue;
       if (i === 0 && !hopNode.policies.quarantineHost) continue;
@@ -964,6 +1102,36 @@ export function stepSimulation(
         blockedResult = { nodeId: hopNode.id, reason: evalRes.reason || 'Blocked by policy' };
         break;
       }
+
+      if (hopNode.wasmActive && hopNode.wasmScript) {
+        const wv = wasmVerdicts[`${pkt.id}:${hopNode.id}`];
+        if (wv?.action === 'DROP') {
+          blockedResult = {
+            nodeId: hopNode.id,
+            reason: wv.reason || `Wasm DPI dropped ${pkt.protocol}`,
+            isWasmDrop: true,
+          };
+          break;
+        }
+        if (wv?.action === 'ALERT') {
+          const alreadyAlerted = (state.siemAlerts || []).some(
+            (a) => a.id === `alert-wasm-${pkt.id}-${hopNode.id}`
+          );
+          if (!alreadyAlerted && !newAlerts.some((a) => a.id === `alert-wasm-${pkt.id}-${hopNode.id}`)) {
+            alertedDelta += 1;
+            newAlerts.push({
+              id: `alert-wasm-${pkt.id}-${hopNode.id}`,
+              timestamp: pkt.timestamp,
+              sourceNodeId: hopNode.id,
+              sourceHostname: hopNode.hostname,
+              severity: 'HIGH',
+              code: 'WASM_DPI_ALERT',
+              message: wv.reason,
+              pathNodeIds: pkt.pathNodeIds,
+            });
+          }
+        }
+      }
     }
 
     if (blockedResult) {
@@ -988,6 +1156,11 @@ export function stepSimulation(
         ...pkt,
         progress: nextProgress,
         currentHopIndex: hopIndex,
+        ttl: nextTtl,
+        natSrcIp: nextNatSrcIp,
+        natDstIp: nextNatDstIp,
+        tcpState: nextTcpState,
+        failureCode: blockedResult.failureCode,
         verdict: 'blocked',
         blockedByNodeId: blockedResult.nodeId,
         blockReason: blockedResult.reason,
@@ -1001,14 +1174,15 @@ export function stepSimulation(
         state: 'DROPPED',
         timestamp: pkt.timestamp,
       });
-      if (pkt.protocol !== 'HTTPS') {
+      if (blockedResult.isWasmDrop || pkt.protocol !== 'HTTPS') {
+        if (blockedResult.isWasmDrop) wasmDropsDelta += 1;
         newAlerts.push({
           id: `alert-blk-${Date.now().toString(36)}-${pkt.seq}`,
           timestamp: pkt.timestamp,
           sourceNodeId: blockedResult.nodeId,
           sourceHostname: bNode?.hostname || blockedResult.nodeId,
           severity: 'HIGH',
-          code: 'POLICY_BLOCKED',
+          code: blockedResult.isWasmDrop ? 'WASM_DPI_DROP' : 'POLICY_BLOCKED',
           message: blockedResult.reason,
           pathNodeIds: pkt.pathNodeIds,
         });
@@ -1067,6 +1241,10 @@ export function stepSimulation(
         ...pkt,
         progress: 100,
         currentHopIndex: pkt.pathNodeIds.length - 1,
+        ttl: nextTtl,
+        natSrcIp: nextNatSrcIp,
+        natDstIp: nextNatDstIp,
+        tcpState: nextTcpState,
         verdict: finalVerdict,
       };
       historyUpdates.set(finalPkt.id, finalPkt);
@@ -1077,6 +1255,10 @@ export function stepSimulation(
       ...pkt,
       progress: nextProgress,
       currentHopIndex: hopIndex,
+      ttl: nextTtl,
+      natSrcIp: nextNatSrcIp,
+      natDstIp: nextNatDstIp,
+      tcpState: nextTcpState,
     };
     updatedPackets.push(movingPkt);
     historyUpdates.set(movingPkt.id, movingPkt);
@@ -1098,8 +1280,67 @@ export function stepSimulation(
       delivered: state.stats.delivered + deliveredDelta,
       blocked: state.stats.blocked + blockedDelta,
       alerted: state.stats.alerted + alertedDelta,
+      wasmDrops: (state.stats.wasmDrops || 0) + wasmDropsDelta,
     },
   };
+}
+
+export function toggleLinkFault(
+  state: NetworkSimulationState,
+  linkId: string,
+  faultMode: 'none' | 'down' | 'high-latency' | 'packet-loss'
+): NetworkSimulationState {
+  return {
+    ...state,
+    links: state.links.map((l) => {
+      if (l.id !== linkId) return l;
+      return {
+        ...l,
+        faultMode,
+        adminUp: faultMode !== 'down',
+        packetLossPct: faultMode === 'packet-loss' ? 100 : 0,
+        latencyMs: faultMode === 'high-latency' ? 180 : l.medium === 'fiber' ? 1 : 3,
+      };
+    }),
+  };
+}
+
+export function launchAptCampaign(state: NetworkSimulationState): NetworkSimulationState {
+  const att = state.nodes.find((n) => n.type === 'attacker') || state.nodes[0];
+  const dmzTargets = state.nodes.filter(
+    (n) => n.type === 'web-server' || n.type === 'waf' || n.type === 'load-balancer'
+  );
+  if (!att || dmzTargets.length === 0) return state;
+
+  let cur = state;
+  const target = dmzTargets[0];
+  for (const proto of ['SYN_FLOOD', 'SQLI', 'SSRF'] as PacketProtocol[]) {
+    cur = spawnPacket(cur, { srcNodeId: att.id, dstNodeId: target.id, protocol: proto });
+  }
+  return cur;
+}
+
+export function triggerAptLateralPivot(state: NetworkSimulationState): NetworkSimulationState {
+  const compromisedInternals = state.nodes.filter(
+    (n) =>
+      n.compromised &&
+      n.type !== 'attacker' &&
+      !n.policies.quarantineHost
+  );
+  const crownJewels = state.nodes.filter(
+    (n) => n.type === 'iam-idp' || n.type === 'database' || n.type === 'honeypot'
+  );
+  if (compromisedInternals.length === 0 || crownJewels.length === 0) return state;
+
+  let cur = state;
+  for (const pivotSrc of compromisedInternals.slice(0, 2)) {
+    for (const target of crownJewels.slice(0, 2)) {
+      if (pivotSrc.id === target.id) continue;
+      const proto: PacketProtocol = target.type === 'honeypot' ? 'ARP_SPOOF' : 'C2_BEACON';
+      cur = spawnPacket(cur, { srcNodeId: pivotSrc.id, dstNodeId: target.id, protocol: proto });
+    }
+  }
+  return cur;
 }
 
 export function createInitialTopology(presetId: TopologyPresetId): NetworkSimulationState {

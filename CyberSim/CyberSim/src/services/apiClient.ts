@@ -106,7 +106,7 @@ export interface MentorResponse {
   traceId?: string | null;
 }
 
-export type CustomScenarioType = 'wasm-code' | 'attack-lab' | 'arena-battle';
+export type CustomScenarioType = 'wasm-code' | 'attack-lab' | 'arena-battle' | 'network-range';
 export type CustomScenarioCategory =
   | 'web'
   | 'network'

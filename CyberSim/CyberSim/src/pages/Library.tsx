@@ -579,26 +579,35 @@ export const Library: React.FC = () => {
               {customScenarios.map((cs) => {
                 const isAttackLab = cs.scenarioType === 'attack-lab';
                 const isArena = cs.scenarioType === 'arena-battle';
+                const isNetworkRange = cs.scenarioType === 'network-range';
                 const badgeLabel = isAttackLab
                   ? 'CUSTOM ATTACK LAB'
                   : isArena
                     ? 'CUSTOM ARENA'
-                    : 'CUSTOM LAB';
+                    : isNetworkRange
+                      ? 'NETWORK RANGE LAB'
+                      : 'CUSTOM LAB';
                 const badgeClass = isAttackLab
                   ? 'bg-rose-500/20 border-rose-400/40 text-rose-300'
                   : isArena
                     ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-300'
-                    : 'bg-amber-500/20 border-amber-400/40 text-amber-300';
+                    : isNetworkRange
+                      ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                      : 'bg-amber-500/20 border-amber-400/40 text-amber-300';
                 const launchTo = isAttackLab
                   ? `/lab/${encodeURIComponent(cs.id)}`
                   : isArena
                     ? `/defender?tab=arena&scenario=${encodeURIComponent(cs.id)}`
-                    : `/sandbox?custom=${encodeURIComponent(cs.id)}`;
+                    : isNetworkRange
+                      ? `/sandbox?mode=range&custom=${encodeURIComponent(cs.id)}`
+                      : `/sandbox?custom=${encodeURIComponent(cs.id)}`;
                 const launchLabel = isAttackLab
                   ? 'Launch Attack Lab'
                   : isArena
                     ? 'Launch Arena Battle'
-                    : 'Launch Custom Lab';
+                    : isNetworkRange
+                      ? 'Launch Network Range'
+                      : 'Launch Custom Lab';
 
                 return (
                   <div

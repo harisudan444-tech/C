@@ -22,12 +22,19 @@ type SandboxMode = 'corpportal' | 'terminal' | 'range' | 'wasm';
 export const Sandbox: React.FC = () => {
   const [searchParams] = useSearchParams();
   const customParam = searchParams.get('custom');
-  const [activeMode, setActiveMode] = useState<SandboxMode>(customParam ? 'wasm' : 'corpportal');
+  const modeParam = searchParams.get('mode');
+  const resolvedInitialMode: SandboxMode =
+    modeParam === 'range' ? 'range' : customParam ? 'wasm' : 'corpportal';
+  const [activeMode, setActiveMode] = useState<SandboxMode>(resolvedInitialMode);
   const [copilotOpen, setCopilotOpen] = useState(false);
 
   useEffect(() => {
-    if (customParam) setActiveMode('wasm');
-  }, [customParam]);
+    if (modeParam === 'range') {
+      setActiveMode('range');
+    } else if (customParam) {
+      setActiveMode('wasm');
+    }
+  }, [customParam, modeParam]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 w-full space-y-6 select-text">
@@ -132,7 +139,7 @@ export const Sandbox: React.FC = () => {
       <div className="mt-4 code-surface rounded-2xl border border-cyber-border p-2">
         {activeMode === 'corpportal' && <CorpPortalView />}
         {activeMode === 'terminal' && <SecurityTerminalView />}
-        {activeMode === 'range' && <NetworkSimulatorWorkbench />}
+        {activeMode === 'range' && <NetworkSimulatorWorkbench customScenarioId={customParam} />}
         {activeMode === 'wasm' && <WasmSandboxRunner />}
       </div>
     </div>

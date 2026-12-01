@@ -1,4 +1,6 @@
 import { CustomScenarioCategory, CustomScenarioType } from '@/services/apiClient';
+import { createHardwareNode, NetworkLink, NetworkNode } from '@/simulation/networkEngine';
+import { NetworkWinConditions, WASM_DPI_TEMPLATES } from '@/simulation/wasmPacketHook';
 
 export interface ForensicArtifacts {
   siemLogs: string[];
@@ -77,6 +79,11 @@ export interface ScenarioTemplate {
   nodes?: ArenaNodeTemplate[];
   redAttacks?: ArenaRedCardTemplate[];
   blueDefenses?: ArenaBlueCardTemplate[];
+  // network-range fields
+  rangeNodes?: NetworkNode[];
+  rangeLinks?: NetworkLink[];
+  wasmScripts?: Record<string, string>;
+  winConditions?: NetworkWinConditions;
 }
 
 export function getCvssBadgeMeta(score: number): {
@@ -902,5 +909,132 @@ export const SCENARIO_TEMPLATES: ScenarioTemplate[] = [
       { id: 'enable_rate_limit', label: 'Enable --ignore-scripts', cost: 20, mitigation: 'enable_rate_limit' },
       { id: 'patch_endpoint', label: 'Verify SBOM & Lockfile', cost: 40, mitigation: 'patch_endpoint' },
     ],
+  },
+
+  // 15. Zero-Trust IAM & Honeypot Trap (Network Range)
+  {
+    id: 'zt-iam-honeypot-range',
+    label: 'Zero-Trust IAM & Honeypot',
+    domainTag: 'Cloud/DevSecOps',
+    scenarioType: 'network-range',
+    category: 'cloud',
+    difficulty: 'intermediate',
+    mitreId: 'T1078',
+    cweId: 'CWE-287',
+    cvssScore: 8.9,
+    cvssVector: 'AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N',
+    title: 'Zero-Trust IAM & Honeypot Trap',
+    description:
+      'Defend a Zero-Trust topology using a VPN Concentrator, Identity Provider (IAM/IdP) Wasm JWT Guard, Deception Honeypot Canary, and SIEM collector.',
+    solutionHint:
+      'Keep Wasm DPI active on iam-idp and honeypot, and verify Architecture Posture >= 80% while blocking incoming exploit waves.',
+    forensicArtifacts: {
+      siemLogs: [
+        '[CANARY] Deception Honeypot detected lateral SMB probe from 203.0.113.50',
+        '[IAM-IDP] Rejected forged JWT with alg:"none" from external WAN',
+      ],
+      packetHexOrSummary:
+        'POST /oauth/token HTTP/1.1 | Authorization: Bearer eyJhbGciOiJub25lIn0...',
+      sourceCodeSnippet: WASM_DPI_TEMPLATES.find((t) => t.id === 'iam-jwt-guard')?.code || '',
+    },
+    rangeNodes: [
+      createHardwareNode('attacker', 70, 170, { id: 'n-att', hostname: 'kali-wan-01', ip: '203.0.113.50' }),
+      createHardwareNode('vpn-gateway', 270, 170, { id: 'n-vpn', hostname: 'vpn-gw-01', ip: '10.10.2.1' }),
+      createHardwareNode('firewall', 470, 170, { id: 'n-fw', hostname: 'zt-ngfw-01', ip: '10.10.3.1' }),
+      createHardwareNode('iam-idp', 690, 90, {
+        id: 'n-idp',
+        hostname: 'iam-idp-01',
+        ip: '10.10.30.10',
+        wasmActive: true,
+        wasmScript: WASM_DPI_TEMPLATES.find((t) => t.id === 'iam-jwt-guard')?.code,
+      }),
+      createHardwareNode('honeypot', 690, 260, {
+        id: 'n-trap',
+        hostname: 'canary-trap-01',
+        ip: '10.10.10.250',
+        wasmActive: true,
+        wasmScript: WASM_DPI_TEMPLATES.find((t) => t.id === 'honeypot-canary')?.code,
+      }),
+      createHardwareNode('siem', 900, 170, { id: 'n-siem', hostname: 'soc-siem-01', ip: '10.10.99.10' }),
+    ],
+    rangeLinks: [
+      { id: 'l1', srcNodeId: 'n-att', srcPort: 'eth0', dstNodeId: 'n-vpn', dstPort: 'wan0', medium: 'fiber', bandwidth: '10Gbps', latencyMs: 8 },
+      { id: 'l2', srcNodeId: 'n-vpn', srcPort: 'tunnel0', dstNodeId: 'n-fw', dstPort: 'untrust0', medium: 'encrypted-vpn', bandwidth: '10Gbps', latencyMs: 3 },
+      { id: 'l3', srcNodeId: 'n-fw', srcPort: 'trust0', dstNodeId: 'n-idp', dstPort: 'eth0', medium: 'fiber', bandwidth: '10Gbps', latencyMs: 1 },
+      { id: 'l4', srcNodeId: 'n-fw', srcPort: 'mgmt0', dstNodeId: 'n-trap', dstPort: 'decoy0', medium: 'ethernet', bandwidth: '1Gbps', latencyMs: 1 },
+      { id: 'l5', srcNodeId: 'n-trap', srcPort: 'decoy0', dstNodeId: 'n-siem', dstPort: 'eth0', medium: 'ethernet', bandwidth: '1Gbps', latencyMs: 1 },
+    ],
+    wasmScripts: {
+      'n-idp': WASM_DPI_TEMPLATES.find((t) => t.id === 'iam-jwt-guard')?.code || '',
+      'n-trap': WASM_DPI_TEMPLATES.find((t) => t.id === 'honeypot-canary')?.code || '',
+    },
+    winConditions: {
+      minPostureScore: 80,
+      maxCompromisedNodes: 0,
+      requiredBlockedAttacks: 2,
+    },
+  },
+
+  // 16. Perimeter SSRF & SQLi Wasm Hardening (Network Range)
+  {
+    id: 'perimeter-ssrf-sqli-wasm-range',
+    label: 'Perimeter SSRF & SQLi Wasm',
+    domainTag: 'Web/API',
+    scenarioType: 'network-range',
+    category: 'web',
+    difficulty: 'advanced',
+    mitreId: 'T1190',
+    cweId: 'CWE-918',
+    cvssScore: 9.3,
+    cvssVector: 'AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N',
+    title: 'Perimeter SSRF & SQLi Wasm Hardening',
+    description:
+      'Harden a 3-tier DMZ fronted by an L7 Load Balancer, Edge WAF, and NGFW using custom QuickJS Wasm DPI scripts to block SQLi, SSRF, and SYN floods.',
+    solutionHint:
+      'Enable Wasm DPI on the WAF (SSRF/SQLi) and Load Balancer (Rate Limiter), then launch the 4-PDU attack wave.',
+    forensicArtifacts: {
+      siemLogs: [
+        '[WAF] Incoming SQLI & IMDSv1 SSRF probes from 203.0.113.50 targeting app-prod-01',
+      ],
+      packetHexOrSummary:
+        'GET /api/v1/preview?url=http://169.254.169.254/latest/meta-data/ HTTP/1.1',
+      sourceCodeSnippet: WASM_DPI_TEMPLATES.find((t) => t.id === 'ssrf-imds')?.code || '',
+    },
+    rangeNodes: [
+      createHardwareNode('attacker', 60, 175, { id: 'n-att', hostname: 'kali-red-01', ip: '203.0.113.50' }),
+      createHardwareNode('load-balancer', 250, 175, {
+        id: 'n-lb',
+        hostname: 'lb-vip-01',
+        ip: '10.0.4.10',
+        wasmActive: true,
+        wasmScript: WASM_DPI_TEMPLATES.find((t) => t.id === 'lb-rate-limiter')?.code,
+      }),
+      createHardwareNode('waf', 450, 175, {
+        id: 'n-waf',
+        hostname: 'edge-waf-01',
+        ip: '10.0.5.10',
+        wasmActive: true,
+        wasmScript: WASM_DPI_TEMPLATES.find((t) => t.id === 'ssrf-imds')?.code,
+      }),
+      createHardwareNode('web-server', 660, 100, { id: 'n-web', hostname: 'app-prod-01', ip: '10.0.10.20' }),
+      createHardwareNode('database', 870, 100, { id: 'n-db', hostname: 'db-vault-01', ip: '10.0.20.50' }),
+      createHardwareNode('siem', 660, 265, { id: 'n-siem', hostname: 'siem-soc-01', ip: '10.0.99.10' }),
+    ],
+    rangeLinks: [
+      { id: 'l1', srcNodeId: 'n-att', srcPort: 'eth0', dstNodeId: 'n-lb', dstPort: 'vip0', medium: 'fiber', bandwidth: '10Gbps', latencyMs: 10 },
+      { id: 'l2', srcNodeId: 'n-lb', srcPort: 'pool0', dstNodeId: 'n-waf', dstPort: 'in0', medium: 'fiber', bandwidth: '10Gbps', latencyMs: 2 },
+      { id: 'l3', srcNodeId: 'n-waf', srcPort: 'out0', dstNodeId: 'n-web', dstPort: 'eth0', medium: 'ethernet', bandwidth: '10Gbps', latencyMs: 1 },
+      { id: 'l4', srcNodeId: 'n-web', srcPort: 'eth0', dstNodeId: 'n-db', dstPort: 'eth0', medium: 'encrypted-vpn', bandwidth: '10Gbps', latencyMs: 2 },
+      { id: 'l5', srcNodeId: 'n-waf', srcPort: 'out0', dstNodeId: 'n-siem', dstPort: 'eth0', medium: 'ethernet', bandwidth: '1Gbps', latencyMs: 1 },
+    ],
+    wasmScripts: {
+      'n-lb': WASM_DPI_TEMPLATES.find((t) => t.id === 'lb-rate-limiter')?.code || '',
+      'n-waf': WASM_DPI_TEMPLATES.find((t) => t.id === 'ssrf-imds')?.code || '',
+    },
+    winConditions: {
+      minPostureScore: 75,
+      maxCompromisedNodes: 0,
+      requiredBlockedAttacks: 2,
+    },
   },
 ];
