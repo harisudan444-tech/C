@@ -6,6 +6,7 @@ interface HardwareNodeSvgProps {
   activeTraffic?: boolean;
   blockedPulse?: boolean;
   compromised?: boolean;
+  mtlsEnabled?: boolean;
 }
 
 export const HardwareNodeSvg: React.FC<HardwareNodeSvgProps> = ({
@@ -13,6 +14,7 @@ export const HardwareNodeSvg: React.FC<HardwareNodeSvgProps> = ({
   activeTraffic = false,
   blockedPulse = false,
   compromised = false,
+  mtlsEnabled = false,
 }) => {
   const ledColor = compromised ? '#f43f5e' : activeTraffic ? '#22c55e' : '#38bdf8';
   const accentColor =
@@ -38,6 +40,8 @@ export const HardwareNodeSvg: React.FC<HardwareNodeSvgProps> = ({
       ? '#eab308'
       : type === 'vpn-gateway'
       ? '#14b8a6'
+      : type === 'llm-gateway'
+      ? '#ec4899'
       : '#0ea5e9';
 
   return (
@@ -202,10 +206,38 @@ export const HardwareNodeSvg: React.FC<HardwareNodeSvgProps> = ({
           </>
         )}
 
+        {type === 'llm-gateway' && (
+          <>
+            {/* AI Neural node + Guardrail Shield */}
+            <circle cx="14" cy="21" r="2.5" fill="#f472b6" />
+            <circle cx="14" cy="31" r="2.5" fill="#f472b6" />
+            <circle cx="26" cy="26" r="3" fill="#ec4899" stroke="#fbcfe8" strokeWidth="1" />
+            <path d="M16 21l8 4M16 31l8-4" stroke="#f472b6" strokeWidth="1.4" />
+            <path
+              d="M44 17l9 3v7c0 5-4 8-9 10-5-2-9-5-9-10v-7l9-3z"
+              fill="#ec4899"
+              fillOpacity="0.22"
+              stroke="#f472b6"
+              strokeWidth="1.5"
+            />
+            <text x="44" y="29" textAnchor="middle" fill="#fce7f3" fontSize="6.5" fontFamily="monospace" fontWeight="bold">
+              AI
+            </text>
+          </>
+        )}
+
         {/* Link Status LEDs */}
         <circle cx="11" cy="12" r="1.8" fill={ledColor} className={activeTraffic ? 'animate-pulse' : ''} />
         <circle cx="17" cy="12" r="1.8" fill="#f59e0b" />
         <circle cx="23" cy="12" r="1.8" fill="#22c55e" />
+        {mtlsEnabled && (
+          <g>
+            <rect x="47" y="9.5" width="9" height="5" rx="1.5" fill="#065f46" stroke="#34d399" strokeWidth="0.9" />
+            <text x="51.5" y="13.2" textAnchor="middle" fill="#a7f3d0" fontSize="3.8" fontFamily="monospace" fontWeight="bold">
+              mTLS
+            </text>
+          </g>
+        )}
       </svg>
     </div>
   );

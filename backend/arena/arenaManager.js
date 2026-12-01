@@ -86,6 +86,19 @@ const wsMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('leave_room'),
     roomId: z.string().trim().min(4).max(12),
   }),
+  z.object({
+    type: z.literal('RANGE_TELEMETRY_PING'),
+    sessionId: z.string().trim().min(1).max(80),
+    labTitle: z.string().trim().min(1).max(160),
+    postureScore: z.number().min(0).max(100),
+    compromisedCount: z.number().int().min(0),
+    xdpDrops: z.number().int().min(0),
+    wasmDrops: z.number().int().min(0),
+    mttrMs: z.number().min(0),
+  }),
+  z.object({
+    type: z.literal('subscribe_classroom_monitor'),
+  }),
 ]);
 
 function generateRoomCode() {
@@ -108,6 +121,45 @@ export class ArenaManager {
     this.db = db;
     this.logAuditEvent = logAuditEvent;
     this.rooms = new Map();
+    this.classroomTelemetry = new Map();
+    this.classroomSubscribers = new Set();
+  }
+
+  handleRangeTelemetryPing(ws, user, payload) {
+    const status =
+      payload.compromisedCount > 0
+        ? 'Compromised'
+        : payload.postureScore >= 80
+          ? 'Hardened'
+          : 'Under Attack';
+    const telemetry = {
+      sessionId: payload.sessionId,
+      username: user?.username || 'student',
+      labTitle: payload.labTitle,
+      postureScore: Math.round(payload.postureScore),
+      compromisedCount: payload.compromisedCount,
+      xdpDrops: payload.xdpDrops,
+      wasmDrops: payload.wasmDrops,
+      mttrMs: Number(payload.mttrMs.toFixed(1)),
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    this.classroomTelemetry.set(telemetry.sessionId, telemetry);
+    for (const sub of this.classroomSubscribers) {
+      this.sendJson(sub, { type: 'RANGE_TELEMETRY_PING', telemetry });
+    }
+  }
+
+  subscribeClassroomMonitor(ws, user) {
+    if (!user || (user.role !== 'instructor' && user.role !== 'admin')) {
+      this.sendError(ws, 'Instructor or admin role required for Live Classroom Monitor');
+      return;
+    }
+    this.classroomSubscribers.add(ws);
+    this.sendJson(ws, {
+      type: 'CLASSROOM_TELEMETRY_SNAPSHOT',
+      sessions: Array.from(this.classroomTelemetry.values()),
+    });
   }
 
   loadCustomScenario(scenarioId) {
@@ -818,10 +870,15 @@ export function attachArenaWebSocket(httpServer, { db, jwtSecret, logAuditEvent 
         manager.handleTriageAlert(ws, msg.roomId, msg.alertId, msg.ruleCommand);
       } else if (msg.type === 'leave_room') {
         manager.leaveRoom(ws);
+      } else if (msg.type === 'RANGE_TELEMETRY_PING') {
+        manager.handleRangeTelemetryPing(ws, ws.user, msg);
+      } else if (msg.type === 'subscribe_classroom_monitor') {
+        manager.subscribeClassroomMonitor(ws, ws.user);
       }
     });
 
     ws.on('close', () => {
+      manager.classroomSubscribers.delete(ws);
       manager.leaveRoom(ws);
     });
   });

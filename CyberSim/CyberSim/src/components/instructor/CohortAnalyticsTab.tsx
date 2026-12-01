@@ -1,11 +1,59 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart2, Download, RefreshCw, Search, Users } from 'lucide-react';
+import { Activity, BarChart2, Download, RefreshCw, Search, Users } from 'lucide-react';
 import { apiClient, InstructorAnalyticsResponse } from '@/services/apiClient';
+
+interface LiveClassroomSession {
+  sessionId: string;
+  username: string;
+  labTitle: string;
+  postureScore: number;
+  compromisedCount: number;
+  xdpDrops: number;
+  wasmDrops: number;
+  mttrMs: number;
+  status: 'Hardened' | 'Under Attack' | 'Compromised';
+  updatedAt: string;
+}
 
 export const CohortAnalyticsTab: React.FC = () => {
   const [data, setData] = useState<InstructorAnalyticsResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [liveSessions, setLiveSessions] = useState<LiveClassroomSession[]>([]);
+
+  useEffect(() => {
+    const token = apiClient.getToken();
+    if (!token || typeof WebSocket === 'undefined') return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/arena?token=${encodeURIComponent(token)}`;
+    let ws: WebSocket | null = null;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        ws?.send(JSON.stringify({ type: 'subscribe_classroom_monitor' }));
+      };
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.type === 'CLASSROOM_TELEMETRY_SNAPSHOT' && Array.isArray(msg.sessions)) {
+            setLiveSessions(msg.sessions);
+          } else if (msg.type === 'RANGE_TELEMETRY_PING' && msg.telemetry) {
+            setLiveSessions((prev) => [
+              msg.telemetry,
+              ...prev.filter((s) => s.sessionId !== msg.telemetry.sessionId),
+            ]);
+          }
+        } catch {
+          // ignore malformed WS frames
+        }
+      };
+    } catch {
+      // ignore offline WS errors
+    }
+    return () => {
+      ws?.close();
+    };
+  }, []);
 
   const loadAnalytics = async () => {
     setLoading(true);
@@ -209,6 +257,56 @@ export const CohortAnalyticsTab: React.FC = () => {
                 </tbody>
               </table>
             </div>
+          </div>
+
+          {/* Live Classroom Monitor (WebSocket Range Telemetry) */}
+          <div className="p-4 rounded-xl bg-cyber-panel border border-cyan-500/40 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                <Activity className="w-4 h-4 text-cyan-400" />
+                <span>Live Classroom Monitor ({liveSessions.length} Active Range Sandbox)</span>
+              </h3>
+              <span className="text-[10px] font-mono text-cyan-300">
+                WS Stream: RANGE_TELEMETRY_PING
+              </span>
+            </div>
+            {liveSessions.length === 0 ? (
+              <p className="text-xs font-mono text-slate-400">
+                No active student network-range sandboxes streaming right now. When students launch a published Cyber Range lab, live posture and XDP/Wasm drop metrics appear here.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {liveSessions.map((sess) => (
+                  <div
+                    key={sess.sessionId}
+                    className="p-3 rounded-lg bg-cyber-card border border-cyber-border space-y-1.5 text-xs font-mono light-subpanel"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-white truncate">{sess.username}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          sess.status === 'Hardened'
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : sess.status === 'Compromised'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        {sess.status}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-cyan-300 truncate">{sess.labTitle}</div>
+                    <div className="text-[10.5px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span>Posture: {sess.postureScore}%</span>
+                      <span>Compromised: {sess.compromisedCount}</span>
+                      <span>XDP: {sess.xdpDrops}</span>
+                      <span>Wasm: {sess.wasmDrops}</span>
+                      <span>MTTR: {sess.mttrMs}ms</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </>
       )}

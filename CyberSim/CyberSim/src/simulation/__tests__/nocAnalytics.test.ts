@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'vitest';
 import {
+  analyzeCtemExposure,
+  applyRecommendedCtemHardening,
   computeNetFlowTopTalkers,
   computeShannonEntropy,
   detectEntropyAndBeaconing,
   generateNocIncidentMarkdown,
   profileHopLatency,
 } from '../nocAnalytics';
+import {
+  resolveD3fendForAclRule,
+  resolveD3fendForPolicyPreset,
+  resolveD3fendForProtocol,
+} from '../d3fendMapping';
 import { createInitialTopology, spawnPacket, stepSimulation } from '../networkEngine';
 
 describe('Sprint 9.5: NOC Statistical Telemetry, Entropy & Path Profiling', () => {
@@ -67,5 +74,83 @@ describe('Sprint 9.5: NOC Statistical Telemetry, Entropy & Path Profiling', () =
     const md = generateNocIncidentMarkdown(state, 1.5);
     expect(md).toContain('# CyberSim NOC Incident & Security Audit Report');
     expect(md).toContain('Architecture Posture Score');
+  });
+
+  it('resolves official MITRE D3FEND countermeasure IDs for blocked protocols, ACLs, and NOC reports', () => {
+    const sqliD3 = resolveD3fendForProtocol('SQLI', 'T1190');
+    expect(sqliD3.map((d) => d.id)).toEqual(['D3-NTF', 'D3-ITF']);
+
+    const ssrfD3 = resolveD3fendForProtocol('SSRF', 'T1190');
+    expect(ssrfD3.map((d) => d.id)).toContain('D3-ITF');
+
+    const dnsD3 = resolveD3fendForProtocol('DNS_TUNNEL', 'T1071.004');
+    expect(dnsD3.map((d) => d.id)).toEqual(['D3-DNSAL', 'D3-DNSDL']);
+
+    const arpD3 = resolveD3fendForProtocol('ARP_SPOOF', 'T1557');
+    expect(arpD3.map((d) => d.id)).toContain('D3-ET');
+
+    const lateralD3 = resolveD3fendForProtocol('LATERAL_MOVE', 'T1021');
+    expect(lateralD3.map((d) => d.id)).toContain('D3-BDI');
+
+    expect(resolveD3fendForPolicyPreset('quarantineHost').map((d) => d.id)).toContain('D3-BDI');
+    expect(resolveD3fendForAclRule({ protocol: 'DNS_TUNNEL', action: 'DENY' }).map((d) => d.id)).toContain('D3-DNSAL');
+
+    let state = createInitialTopology('enterprise-dmz');
+    state = {
+      ...state,
+      nodes: state.nodes.map((n) =>
+        n.id === 'n-waf'
+          ? { ...n, policies: { ...n.policies, blockOwaspSqliXss: true, enableDpi: true } }
+          : n
+      ),
+    };
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-web', protocol: 'SQLI' });
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-web', protocol: 'DNS_TUNNEL' });
+    for (let i = 0; i < 6; i++) state = stepSimulation(state, 20);
+
+    const blockedSqli = state.packetHistory.find((p) => p.protocol === 'SQLI');
+    expect(blockedSqli?.verdict).toBe('blocked');
+    expect(blockedSqli?.d3fendIds).toContain('D3-NTF');
+    expect(blockedSqli?.d3fendIds).toContain('D3-ITF');
+
+    const md = generateNocIncidentMarkdown(state, 1.1);
+    expect(md).toContain('## 5. MITRE D3FEND Defensive Countermeasure Coverage');
+    expect(md).toContain('D3-NTF · Network Traffic Filtering');
+    expect(md).toContain('D3-DNSAL · DNS Allowlisting');
+    expect(md).toContain('Blocked Packet D3FEND Attribution');
+  });
+
+  it('identifies CTEM crown-jewel attack paths, #1 choke-point node, and reduces exposure score after hardening', () => {
+    const base = createInitialTopology('enterprise-dmz');
+    // Strip perimeter defenses so multi-hop attack paths to crown-jewel DB are unmitigated
+    const exposedState = {
+      ...base,
+      nodes: base.nodes.map((n) => ({
+        ...n,
+        wasmActive: false,
+        xdpActive: false,
+        policies: {
+          blockOwaspSqliXss: false,
+          dropExternal5432: false,
+          blockCloudMetadata: false,
+          enableDpi: false,
+          quarantineHost: false,
+          customAclRules: [],
+        },
+      })),
+    };
+
+    const before = analyzeCtemExposure(exposedState);
+    expect(before.unmitigatedPaths.length).toBeGreaterThan(0);
+    expect(before.exposureScore).toBeGreaterThan(0);
+    expect(before.chokePoint).not.toBeNull();
+    expect(before.chokePoint!.eliminatedPct).toBe(100);
+    expect(['n-fw', 'n-waf']).toContain(before.chokePoint!.nodeId);
+
+    const hardenedState = applyRecommendedCtemHardening(exposedState, before.chokePoint!.nodeId);
+    const after = analyzeCtemExposure(hardenedState);
+    expect(after.unmitigatedPaths.length).toBe(0);
+    expect(after.exposureScore).toBe(0);
+    expect(after.exposureScore).toBeLessThan(before.exposureScore);
   });
 });

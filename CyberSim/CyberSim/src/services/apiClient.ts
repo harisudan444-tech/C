@@ -1016,6 +1016,39 @@ export class CyberSimApiClient {
       };
     }
   }
+
+  async attestForensicEvidence(payload: {
+    sha256: string;
+    artifactType: 'pcap' | 'noc-report';
+    filename: string;
+    topologyHash?: string;
+  }): Promise<{ success: boolean; attested?: boolean; traceId?: string | null }> {
+    try {
+      const res = await fetch(`${this.baseUrl}/forensics/attest`, {
+        method: 'POST',
+        headers: this.buildHeaders(true),
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return { success: false };
+      const data = await res.json();
+      return { success: true, attested: Boolean(data.attested), traceId: this.extractTraceId(res, data) };
+    } catch {
+      return { success: false };
+    }
+  }
+
+  async verifyForensicEvidence(sha256: string): Promise<{ verified: boolean; record?: any }> {
+    try {
+      const res = await fetch(`${this.baseUrl}/forensics/verify/${encodeURIComponent(sha256)}`, {
+        method: 'GET',
+      });
+      if (!res.ok) return { verified: false };
+      const data = await res.json();
+      return { verified: Boolean(data.verified), record: data.record };
+    } catch {
+      return { verified: false };
+    }
+  }
 }
 
 export const apiClient = new CyberSimApiClient();

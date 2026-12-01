@@ -114,11 +114,22 @@ export function buildPcapBytes(packets: NetworkPacket[]): Uint8Array {
   return out;
 }
 
-export function downloadPcapFile(
+export async function computeSha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', copy.buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export async function downloadPcapFile(
   packets: NetworkPacket[],
   filename = `cybersim-capture-${Date.now()}.pcap`
-): void {
+): Promise<{ sha256: string; filename: string; bytes: number }> {
   const bytes = buildPcapBytes(packets);
+  const sha256 = await computeSha256Hex(bytes);
   const blob = new Blob([bytes.buffer as ArrayBuffer], {
     type: 'application/vnd.tcpdump.pcap',
   });
@@ -128,4 +139,5 @@ export function downloadPcapFile(
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+  return { sha256, filename, bytes: bytes.length };
 }

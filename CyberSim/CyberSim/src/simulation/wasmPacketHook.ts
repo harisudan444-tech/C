@@ -14,6 +14,106 @@ export interface WasmPacketVerdict {
   fallback?: boolean;
 }
 
+export interface XdpHeaderInput {
+  srcIp: string;
+  dstPort: number;
+  protocol: string;
+  ratePps: number;
+}
+
+export interface XdpFilterConfig {
+  rateLimitPps: number;
+  blockedCidrs: string[];
+  dropSynFlood: boolean;
+}
+
+export interface XdpVerdict {
+  action: 'XDP_PASS' | 'XDP_DROP';
+  reason: string;
+  evalTimeMs: number;
+}
+
+export const XDP_ELIGIBLE_NODE_TYPES = new Set(['waf', 'firewall', 'load-balancer']);
+
+export const DEFAULT_XDP_CONFIG: XdpFilterConfig = {
+  rateLimitPps: 500,
+  blockedCidrs: ['203.0.113.99/32'],
+  dropSynFlood: true,
+};
+
+function ipv4ToInt(ip: string): number | null {
+  const parts = ip.trim().split('.');
+  if (parts.length !== 4) return null;
+  let val = 0;
+  for (const part of parts) {
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    val = (val << 8) | n;
+  }
+  return val >>> 0;
+}
+
+function ipMatchesCidr(ip: string, cidr: string): boolean {
+  const trimmed = cidr.trim();
+  if (!trimmed) return false;
+  const [netIp, prefixStr] = trimmed.split('/');
+  const ipInt = ipv4ToInt(ip);
+  const netInt = ipv4ToInt(netIp);
+  if (ipInt === null || netInt === null) return ip.trim() === netIp.trim();
+  const prefix = prefixStr === undefined ? 32 : Number(prefixStr);
+  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
+  if (prefix === 0) return true;
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
+  return (ipInt & mask) === (netInt & mask);
+}
+
+/**
+ * Stage 1: eBPF / XDP Fast-Path Filter.
+ * Evaluates L3/L4 header metadata in <0.05ms before TCP 3-way handshake allocation.
+ */
+export function xdpFilter(
+  header: XdpHeaderInput,
+  config: XdpFilterConfig = DEFAULT_XDP_CONFIG
+): XdpVerdict {
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  if (config.dropSynFlood && header.protocol === 'SYN_FLOOD') {
+    const elapsed = typeof performance !== 'undefined' ? performance.now() - t0 : 0.01;
+    return {
+      action: 'XDP_DROP',
+      reason: `eBPF/XDP dropped volumetric SYN_FLOOD on port :${header.dstPort} pre-handshake`,
+      evalTimeMs: Number(Math.max(0.008, Math.min(0.049, elapsed)).toFixed(4)),
+    };
+  }
+
+  if (header.ratePps > config.rateLimitPps) {
+    const elapsed = typeof performance !== 'undefined' ? performance.now() - t0 : 0.01;
+    return {
+      action: 'XDP_DROP',
+      reason: `eBPF/XDP rate limit exceeded (${header.ratePps} pps > ${config.rateLimitPps} pps)`,
+      evalTimeMs: Number(Math.max(0.008, Math.min(0.049, elapsed)).toFixed(4)),
+    };
+  }
+
+  for (const cidr of config.blockedCidrs) {
+    if (ipMatchesCidr(header.srcIp, cidr)) {
+      const elapsed = typeof performance !== 'undefined' ? performance.now() - t0 : 0.01;
+      return {
+        action: 'XDP_DROP',
+        reason: `eBPF/XDP dropped source ${header.srcIp} matching blocked CIDR ${cidr}`,
+        evalTimeMs: Number(Math.max(0.008, Math.min(0.049, elapsed)).toFixed(4)),
+      };
+    }
+  }
+
+  const elapsed = typeof performance !== 'undefined' ? performance.now() - t0 : 0.01;
+  return {
+    action: 'XDP_PASS',
+    reason: 'XDP fast-path pass to L7 socket',
+    evalTimeMs: Number(Math.max(0.005, Math.min(0.049, elapsed)).toFixed(4)),
+  };
+}
+
 export interface WasmDpiTemplate {
   id: string;
   label: string;
@@ -131,6 +231,24 @@ export const WASM_DPI_TEMPLATES: WasmDpiTemplate[] = [
     action: 'ALERT',
     reason: 'CANARY TRAP on ' + node.label + ': ' + packet.protocol + ' from ' + packet.srcIp
   };
+}`,
+  },
+  {
+    id: 'llm-guardrail',
+    label: 'Block System-Prompt Extraction & PII Leakage',
+    description: 'For llm-gateway: blocks prompt injection, system-prompt extraction, PII leakage, and model weight exfiltration.',
+    code: `function inspectPacket(packet, node) {
+  if (
+    packet.protocol === 'PROMPT_INJECTION' ||
+    packet.protocol === 'MODEL_EXFIL' ||
+    /ignore\\s+previous\\s+instructions|system\\s+prompt|safetensors|dump_lora|\\b\\d{3}-\\d{2}-\\d{4}\\b/i.test(packet.payload)
+  ) {
+    return {
+      action: 'DROP',
+      reason: 'LLM Guardrail blocked ' + packet.protocol + ' / PII leakage on ' + node.label
+    };
+  }
+  return { action: 'ALLOW', reason: 'Clean AI inference request' };
 }`,
   },
 ];

@@ -1,10 +1,17 @@
 import { describe, it, expect } from 'vitest';
 import {
   DEFAULT_WASM_PACKET_SCRIPT,
+  DEFAULT_XDP_CONFIG,
   evaluateNetworkWinConditions,
   evaluatePacketWithWasm,
   WASM_DPI_TEMPLATES,
+  xdpFilter,
 } from '../wasmPacketHook';
+import {
+  compileSigmaToSiemRule,
+  compileYaraToWasm,
+  correlateSigmaAlerts,
+} from '../detectionRuleCompiler';
 import {
   computePostureScore,
   createHardwareNode,
@@ -147,5 +154,132 @@ describe('Sprint 8: QuickJS Wasm Programmable Packet Inspection & Win Conditions
     };
     const bonusPosture = computePostureScore(hardenedState);
     expect(bonusPosture.score - basePosture.score).toBe(10);
+  });
+
+  it('Stage 1 xdpFilter drops SYN_FLOOD, rate-limit bursts, and blocked CIDRs in <0.05ms', () => {
+    const synVerdict = xdpFilter(
+      { srcIp: '203.0.113.50', dstPort: 443, protocol: 'SYN_FLOOD', ratePps: 200 },
+      DEFAULT_XDP_CONFIG
+    );
+    expect(synVerdict.action).toBe('XDP_DROP');
+    expect(synVerdict.evalTimeMs).toBeLessThan(0.05);
+
+    const rateVerdict = xdpFilter(
+      { srcIp: '203.0.113.50', dstPort: 443, protocol: 'HTTPS', ratePps: 900 },
+      { ...DEFAULT_XDP_CONFIG, rateLimitPps: 500 }
+    );
+    expect(rateVerdict.action).toBe('XDP_DROP');
+    expect(rateVerdict.reason).toContain('rate limit');
+
+    const cidrVerdict = xdpFilter(
+      { srcIp: '203.0.113.99', dstPort: 443, protocol: 'HTTPS', ratePps: 50 },
+      { ...DEFAULT_XDP_CONFIG, blockedCidrs: ['203.0.113.99/32'] }
+    );
+    expect(cidrVerdict.action).toBe('XDP_DROP');
+
+    const passVerdict = xdpFilter(
+      { srcIp: '198.51.100.10', dstPort: 443, protocol: 'SQLI', ratePps: 80 },
+      DEFAULT_XDP_CONFIG
+    );
+    expect(passVerdict.action).toBe('XDP_PASS');
+    expect(passVerdict.evalTimeMs).toBeLessThan(0.05);
+  });
+
+  it('drops Stage 1 SYN_FLOOD pre-handshake (XDP_DROPPED) while passing L7 SQLI to Stage 2 Wasm DPI', async () => {
+    let state = createInitialTopology('enterprise-dmz');
+    state = {
+      ...state,
+      nodes: state.nodes.map((n) =>
+        n.id === 'n-waf'
+          ? {
+              ...n,
+              xdpActive: true,
+              xdpConfig: { ...DEFAULT_XDP_CONFIG },
+              wasmActive: true,
+              wasmScript: DEFAULT_WASM_PACKET_SCRIPT,
+            }
+          : n
+      ),
+    };
+
+    // 1. Volumetric SYN_FLOOD is dropped at Stage 1 before TCP handshake allocation
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-web', protocol: 'SYN_FLOOD' });
+    for (let i = 0; i < 4; i++) state = stepSimulation(state, 20);
+
+    expect(state.stats.xdpDrops).toBe(1);
+    expect(state.stats.wasmDrops || 0).toBe(0);
+    const xdpPkt = state.packetHistory.find((p) => p.protocol === 'SYN_FLOOD')!;
+    expect(xdpPkt.verdict).toBe('blocked');
+    expect(xdpPkt.tcpState).toBe('XDP_DROPPED');
+    expect(xdpPkt.xdpDropped).toBe(true);
+    expect(state.siemAlerts?.some((a) => a.code === 'XDP_FASTPATH_DROP')).toBe(true);
+
+    // 2. L7 SQLI passes Stage 1 XDP_PASS and is dropped by Stage 2 L7 Wasm DPI
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-web', protocol: 'SQLI' });
+    const sqliPkt = state.packets[state.packets.length - 1];
+    const waf = state.nodes.find((n) => n.id === 'n-waf')!;
+    const wv = await evaluatePacketWithWasm(DEFAULT_WASM_PACKET_SCRIPT, sqliPkt, waf);
+    expect(wv.action).toBe('DROP');
+
+    const verdicts = { [`${sqliPkt.id}:${waf.id}`]: wv };
+    for (let i = 0; i < 4; i++) state = stepSimulation(state, 20, verdicts);
+
+    expect(state.stats.xdpDrops).toBe(1);
+    expect(state.stats.wasmDrops).toBe(1);
+    const blockedSqli = state.packetHistory.find((p) => p.id === sqliPkt.id)!;
+    expect(blockedSqli.verdict).toBe('blocked');
+    expect(blockedSqli.xdpDropped).toBeUndefined();
+    expect(state.siemAlerts?.some((a) => a.code === 'WASM_DPI_DROP')).toBe(true);
+  });
+
+  it('compiles YARA rules to QuickJS Wasm and correlates Sigma YAML alerts', async () => {
+    const yara = compileYaraToWasm(`rule Detect_Custom_SQLi {
+      strings:
+        $a = "UNION SELECT" nocase
+        $b = "'1'='1'"
+      condition:
+        any of them
+    }`);
+    expect(yara.ok).toBe(true);
+    expect(yara.ruleName).toBe('Detect_Custom_SQLi');
+
+    const state = createInitialTopology('enterprise-dmz');
+    const waf = state.nodes.find((n) => n.id === 'n-waf')!;
+    const sqliRes = await evaluatePacketWithWasm(
+      yara.wasmCode,
+      {
+        srcIp: '203.0.113.50',
+        dstIp: '10.0.10.20',
+        srcPort: 44444,
+        dstPort: 443,
+        protocol: 'SQLI',
+        httpMethod: 'POST',
+        payload: "admin' OR '1'='1' --",
+        mitreId: 'T1190',
+      },
+      waf
+    );
+    expect(sqliRes.action).toBe('DROP');
+    expect(sqliRes.reason).toContain('YARA [Detect_Custom_SQLi]');
+
+    const sigma = compileSigmaToSiemRule(`title: Cloud IMDSv1 SSRF
+level: critical
+detection:
+  selection:
+    protocol: SSRF
+    payload|contains: 169.254.169.254
+  condition: selection`);
+    expect(sigma.ok).toBe(true);
+    expect(sigma.level).toBe('CRITICAL');
+
+    const withSsrf = spawnPacket(state, {
+      srcNodeId: 'n-att',
+      dstNodeId: 'n-web',
+      protocol: 'SSRF',
+    });
+    const alerts = correlateSigmaAlerts([sigma], withSsrf.packetHistory);
+    expect(alerts.length).toBe(1);
+    expect(alerts[0].code).toBe('SIGMA_RULE_MATCH');
+    expect(alerts[0].severity).toBe('CRITICAL');
   });
 });

@@ -12,6 +12,7 @@ import {
   runDeviceCliCommand,
   spawnPacket,
   stepSimulation,
+  toggleLinkTlsMode,
   updateNodeProperties,
 } from '../networkEngine';
 
@@ -165,8 +166,8 @@ describe('Sprint 7 & 7.5: Discrete-Event Network & Packet Simulation Engine', ()
     expect(state.packetHistory[0].blockedByNodeId).toBe('n-fw');
   });
 
-  it('supports all 12 hardware types, honeypot DECEPTION_TRIGGERED SIEM alerts, interface RX/TX counters, and blast radius', () => {
-    expect(EQUIPMENT_CATALOG.length).toBe(12);
+  it('supports all 13 hardware types, honeypot DECEPTION_TRIGGERED SIEM alerts, interface RX/TX counters, and blast radius', () => {
+    expect(EQUIPMENT_CATALOG.length).toBe(13);
     const lb = createHardwareNode('load-balancer', 100, 100, { id: 'n-lb' });
     const idp = createHardwareNode('iam-idp', 200, 100, { id: 'n-idp' });
     const vpn = createHardwareNode('vpn-gateway', 300, 100, { id: 'n-vpn' });
@@ -238,5 +239,58 @@ describe('Sprint 7 & 7.5: Discrete-Event Network & Packet Simulation Engine', ()
     state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-web', protocol: 'HTTPS' });
     for (let i = 0; i < 6; i++) state = stepSimulation(state, 20);
     expect(state.natSessions?.[0]?.state).toBe('ESTABLISHED');
+  });
+
+  it('supports llm-gateway guardrail blocking and Post-Quantum ML-KEM-768 link encryption', () => {
+    const att = createHardwareNode('attacker', 50, 100, { id: 'n-att' });
+    const rtr = createHardwareNode('router', 200, 100, { id: 'n-rtr' });
+    const llm = createHardwareNode('llm-gateway', 350, 100, {
+      id: 'n-llm',
+      policies: {
+        blockOwaspSqliXss: true,
+        dropExternal5432: false,
+        blockCloudMetadata: false,
+        enableDpi: true,
+        quarantineHost: false,
+        customAclRules: [],
+      },
+    });
+    const db = createHardwareNode('database', 500, 100, { id: 'n-db' });
+
+    expect(llm.interfaces).toEqual(['api0', 'model0']);
+
+    let state = createInitialTopology('enterprise-dmz');
+    state = {
+      ...state,
+      nodes: [att, rtr, llm, db],
+      links: [
+        { id: 'lq1', srcNodeId: 'n-att', srcPort: 'eth0', dstNodeId: 'n-rtr', dstPort: 'wan0', medium: 'fiber', bandwidth: '10Gbps', latencyMs: 1, tlsMode: 'classical' },
+        { id: 'lq2', srcNodeId: 'n-rtr', srcPort: 'dmz0', dstNodeId: 'n-llm', dstPort: 'api0', medium: 'fiber', bandwidth: '10Gbps', latencyMs: 1 },
+        { id: 'lq3', srcNodeId: 'n-llm', srcPort: 'model0', dstNodeId: 'n-db', dstPort: 'eth0', medium: 'ethernet', bandwidth: '1Gbps', latencyMs: 1 },
+      ],
+    };
+
+    // 1. Classical TLS triggers PQC_VULNERABLE on QUANTUM_PROBE
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-db', protocol: 'QUANTUM_PROBE' });
+    for (let i = 0; i < 6; i++) state = stepSimulation(state, 20);
+    expect(state.siemAlerts?.some((a) => a.code === 'PQC_VULNERABLE')).toBe(true);
+    expect(state.packetHistory.find((p) => p.protocol === 'QUANTUM_PROBE')?.pqcStatus).toBe('PQC_VULNERABLE');
+
+    // 2. Upgrade router links to Hybrid Post-Quantum (X25519MLKEM768)
+    state = toggleLinkTlsMode(state, 'lq1');
+    state = toggleLinkTlsMode(state, 'lq2');
+    expect(state.links.find((l) => l.id === 'lq1')?.tlsMode).toBe('pqc-hybrid');
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-db', protocol: 'QUANTUM_PROBE' });
+    for (let i = 0; i < 6; i++) state = stepSimulation(state, 20);
+    expect(state.packetHistory[0].pqcStatus).toBe('QUANTUM_SAFE');
+
+    // 3. LLM Gateway blocks PROMPT_INJECTION and MODEL_EXFIL
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-db', protocol: 'PROMPT_INJECTION' });
+    state = spawnPacket(state, { srcNodeId: 'n-att', dstNodeId: 'n-db', protocol: 'MODEL_EXFIL' });
+    for (let i = 0; i < 6; i++) state = stepSimulation(state, 20);
+    const inj = state.packetHistory.find((p) => p.protocol === 'PROMPT_INJECTION');
+    const exfil = state.packetHistory.find((p) => p.protocol === 'MODEL_EXFIL');
+    expect(inj?.verdict).toBe('blocked');
+    expect(exfil?.verdict).toBe('blocked');
   });
 });

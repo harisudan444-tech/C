@@ -74,12 +74,15 @@ import {
   spawnPacket,
   stepSimulation,
   toggleLinkFault,
+  toggleLinkTlsMode,
   TopologyPresetId,
   triggerAptLateralPivot,
   updateNodeProperties,
 } from '@/simulation/networkEngine';
 import { downloadPcapFile } from '@/simulation/pcapExporter';
 import {
+  analyzeCtemExposure,
+  applyRecommendedCtemHardening,
   computeNetFlowTopTalkers,
   detectEntropyAndBeaconing,
   downloadNocReport,
@@ -87,12 +90,34 @@ import {
 } from '@/simulation/nocAnalytics';
 import {
   DEFAULT_WASM_PACKET_SCRIPT,
+  DEFAULT_XDP_CONFIG,
   evaluateNetworkWinConditions,
   evaluatePacketWithWasm,
   NetworkWinConditions,
   WASM_DPI_TEMPLATES,
   WasmPacketVerdict,
+  XDP_ELIGIBLE_NODE_TYPES,
+  XdpFilterConfig,
 } from '@/simulation/wasmPacketHook';
+import {
+  D3fendTechnique,
+  resolveD3fendForAclRule,
+  resolveD3fendForPolicyPreset,
+  resolveD3fendForProtocol,
+} from '@/simulation/d3fendMapping';
+import {
+  createInitialSoarState,
+  SOAR_PLAYBOOK_DEFINITIONS,
+  SoarPlaybookId,
+  toggleSoarPlaybook,
+} from '@/simulation/soarEngine';
+import {
+  CompiledSigmaRule,
+  compileSigmaToSiemRule,
+  compileYaraToWasm,
+  correlateSigmaAlerts,
+  DETECTION_RULE_TEMPLATES,
+} from '@/simulation/detectionRuleCompiler';
 import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 import { GuideHighlightTarget, TopologyGuideDrawer } from './TopologyGuideDrawer';
@@ -160,6 +185,9 @@ const PROTOCOLS: PacketProtocol[] = [
   'SYN_FLOOD',
   'DNS_TUNNEL',
   'ARP_SPOOF',
+  'PROMPT_INJECTION',
+  'MODEL_EXFIL',
+  'QUANTUM_PROBE',
 ];
 
 const ACL_PROTOCOLS: AclProtocol[] = [
@@ -250,9 +278,92 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   const [drawerTab, setDrawerTab] = useState<'sniffer' | 'config' | 'cli' | 'matrix' | 'wasm' | 'noc'>('sniffer');
   const [blockedPulseNodeId, setBlockedPulseNodeId] = useState<string | null>(null);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [activeD3fendCard, setActiveD3fendCard] = useState<D3fendTechnique | null>(null);
+
+  const renderD3fendPills = (techniques: D3fendTechnique[]) => (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {techniques.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveD3fendCard(t);
+          }}
+          title={`${t.id} · ${t.name} (Click for MITRE D3FEND details)`}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/25 font-mono text-[9px] font-bold transition-colors"
+        >
+          <span>{t.id}</span>
+          <span className="opacity-80">· {t.name}</span>
+        </button>
+      ))}
+    </span>
+  );
   const [highlightedSection, setHighlightedSection] = useState<GuideHighlightTarget | null>(null);
   const [showLinkTelemetry, setShowLinkTelemetry] = useState(false);
   const [showBlastRadius, setShowBlastRadius] = useState(false);
+  const [showCtemOverlay, setShowCtemOverlay] = useState(false);
+  const [showRuleImporter, setShowRuleImporter] = useState(false);
+  const [ruleKind, setRuleKind] = useState<'yara' | 'sigma'>('yara');
+  const [ruleSource, setRuleSource] = useState(DETECTION_RULE_TEMPLATES[0].source);
+  const [ruleCompileMsg, setRuleCompileMsg] = useState<string | null>(null);
+  const [activeSigmaRules, setActiveSigmaRules] = useState<CompiledSigmaRule[]>([]);
+  const [lastForensicCustody, setLastForensicCustody] = useState<{
+    kind: 'pcap' | 'noc-report';
+    sha256: string;
+    filename: string;
+    attested: boolean;
+  } | null>(null);
+  const [copiedForensicSha, setCopiedForensicSha] = useState(false);
+
+  const handleExportPcap = async () => {
+    const res = await downloadPcapFile(simState.packetHistory);
+    const attest = await apiClient.attestForensicEvidence({
+      sha256: res.sha256,
+      artifactType: 'pcap',
+      filename: res.filename,
+    });
+    setCopiedForensicSha(false);
+    setLastForensicCustody({
+      kind: 'pcap',
+      sha256: res.sha256,
+      filename: res.filename,
+      attested: Boolean(attest.attested),
+    });
+  };
+
+  const handleExportNocReport = async () => {
+    const res = await downloadNocReport(simState, avgWasmEvalMs);
+    const attest = await apiClient.attestForensicEvidence({
+      sha256: res.sha256,
+      artifactType: 'noc-report',
+      filename: res.filename,
+      topologyHash: res.topologyHash,
+    });
+    setCopiedForensicSha(false);
+    setLastForensicCustody({
+      kind: 'noc-report',
+      sha256: res.sha256,
+      filename: res.filename,
+      attested: Boolean(attest.attested),
+    });
+  };
+
+  useEffect(() => {
+    if (activeSigmaRules.length === 0 || simState.packetHistory.length === 0) return;
+    const matched = correlateSigmaAlerts(
+      activeSigmaRules,
+      simState.packetHistory,
+      simState.siemAlerts || []
+    );
+    if (matched.length > 0) {
+      setSimState((prev) => ({
+        ...prev,
+        siemAlerts: [...matched, ...(prev.siemAlerts || [])].slice(0, 30),
+      }));
+    }
+  }, [activeSigmaRules, simState.packetHistory, simState.siemAlerts]);
   const [showZoneFrames, setShowZoneFrames] = useState(true);
   const [nocStripOpen, setNocStripOpen] = useState(true);
   const [alertPulseNodeId, setAlertPulseNodeId] = useState<string | null>(null);
@@ -347,6 +458,25 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
     if (!showBlastRadius || !selectedNodeId) return null;
     return getReachableBlastRadius(simState.nodes, simState.links, selectedNodeId);
   }, [showBlastRadius, selectedNodeId, simState.nodes, simState.links]);
+
+  const ctemAnalysis = useMemo(() => {
+    if (!showCtemOverlay) return null;
+    return analyzeCtemExposure(simState);
+  }, [showCtemOverlay, simState]);
+
+  const ctemExposedEdgeKeys = useMemo(() => {
+    const set = new Set<string>();
+    if (!ctemAnalysis) return set;
+    for (const p of ctemAnalysis.unmitigatedPaths) {
+      for (let i = 0; i < p.nodeIds.length - 1; i++) {
+        const a = p.nodeIds[i];
+        const b = p.nodeIds[i + 1];
+        set.add(`${a}::${b}`);
+        set.add(`${b}::${a}`);
+      }
+    }
+    return set;
+  }, [ctemAnalysis]);
 
   const postureAudit = useMemo(() => computePostureScore(simState), [simState]);
 
@@ -446,6 +576,71 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
     }
   }, [selectedNode?.id]);
 
+  // Live WebSocket Classroom Telemetry Ping for published network-range labs
+  const rangeWsRef = useRef<WebSocket | null>(null);
+  const rangeSessionIdRef = useRef<string>(`rng-${Date.now().toString(36)}`);
+  useEffect(() => {
+    if (!activeChallenge) {
+      if (rangeWsRef.current) {
+        rangeWsRef.current.close();
+        rangeWsRef.current = null;
+      }
+      return;
+    }
+    const token = apiClient.getToken();
+    if (!token || typeof WebSocket === 'undefined') return;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/ws/arena?token=${encodeURIComponent(token)}`;
+    try {
+      const ws = new WebSocket(wsUrl);
+      rangeWsRef.current = ws;
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            type: 'RANGE_TELEMETRY_PING',
+            sessionId: rangeSessionIdRef.current,
+            labTitle: activeChallenge.scenario.title,
+            postureScore: postureAudit.score,
+            compromisedCount: simState.nodes.filter((n) => n.compromised).length,
+            xdpDrops: simState.stats.xdpDrops || 0,
+            wasmDrops: simState.stats.wasmDrops || 0,
+            mttrMs: simState.soar?.avgMttrMs || 0,
+          })
+        );
+      };
+      return () => {
+        ws.close();
+        rangeWsRef.current = null;
+      };
+    } catch {
+      return;
+    }
+  }, [activeChallenge?.scenario.id]);
+
+  useEffect(() => {
+    const ws = rangeWsRef.current;
+    if (!activeChallenge || !ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(
+      JSON.stringify({
+        type: 'RANGE_TELEMETRY_PING',
+        sessionId: rangeSessionIdRef.current,
+        labTitle: activeChallenge.scenario.title,
+        postureScore: postureAudit.score,
+        compromisedCount: simState.nodes.filter((n) => n.compromised).length,
+        xdpDrops: simState.stats.xdpDrops || 0,
+        wasmDrops: simState.stats.wasmDrops || 0,
+        mttrMs: simState.soar?.avgMttrMs || 0,
+      })
+    );
+  }, [
+    activeChallenge,
+    postureAudit.score,
+    simState.nodes,
+    simState.stats.xdpDrops,
+    simState.stats.wasmDrops,
+    simState.soar?.avgMttrMs,
+  ]);
+
   // Evaluate in-flight packets against QuickJS Wasm hooks attached to nodes
   useEffect(() => {
     if (simState.packets.length === 0) return;
@@ -508,6 +703,24 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
       ...n,
       wasmScript: wasmDraftScript,
       wasmActive: nextActive,
+    }));
+  };
+
+  const handleToggleXdpOnSelectedNode = () => {
+    if (!selectedNode || !XDP_ELIGIBLE_NODE_TYPES.has(selectedNode.type)) return;
+    pushUndo(simState);
+    updateSelectedNode((n) => ({
+      ...n,
+      xdpActive: !n.xdpActive,
+      xdpConfig: n.xdpConfig || { ...DEFAULT_XDP_CONFIG },
+    }));
+  };
+
+  const handleUpdateXdpConfig = (patch: Partial<XdpFilterConfig>) => {
+    if (!selectedNode) return;
+    updateSelectedNode((n) => ({
+      ...n,
+      xdpConfig: { ...(n.xdpConfig || DEFAULT_XDP_CONFIG), ...patch },
     }));
   };
 
@@ -1568,8 +1781,11 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             <span className="text-cyan-300">
               Blocked Exploits: <strong>{simState.stats.blocked}</strong>
             </span>
+            <span className="text-amber-300">
+              XDP Fast-Path Drops: <strong>{simState.stats.xdpDrops || 0}</strong>
+            </span>
             <span className="text-purple-300">
-              Wasm DPI Drops: <strong>{simState.stats.wasmDrops || 0}</strong>
+              L7 Wasm DPI Drops: <strong>{simState.stats.wasmDrops || 0}</strong>
             </span>
             <span className="text-slate-300">
               Avg Wasm Eval: <strong className="text-white">{avgWasmEvalMs.toFixed(1)}ms</strong>
@@ -1934,6 +2150,17 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             </button>
             <button
               type="button"
+              onClick={() => setShowCtemOverlay((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                showCtemOverlay ? 'bg-rose-500/25 text-rose-200 border border-rose-400/50' : 'text-slate-300 hover:text-white'
+              }`}
+              title="Toggle CTEM Attack-Path & Choke-Point Overlay"
+            >
+              <ShieldAlert className="w-3.5 h-3.5" />
+              <span>CTEM</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowZoneFrames((v) => !v)}
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
                 showZoneFrames ? 'bg-indigo-500/25 text-indigo-200 border border-indigo-400/50' : 'text-slate-300 hover:text-white'
@@ -1961,12 +2188,74 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             </div>
           )}
 
+          {/* CTEM Exposure & Choke-Point Banner */}
+          {showCtemOverlay && ctemAnalysis && (
+            <div className="absolute bottom-3 right-3 z-20 max-w-md px-3.5 py-2.5 rounded-xl bg-cyber-card/95 border border-rose-400/60 text-[11px] font-mono shadow-lg space-y-1.5">
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-bold text-rose-300 flex items-center gap-1.5">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>CTEM Exposure Score: {ctemAnalysis.exposureScore}/100</span>
+                </span>
+                <span className="text-amber-300">
+                  {ctemAnalysis.unmitigatedPaths.length} Unmitigated Path(s)
+                </span>
+              </div>
+              {ctemAnalysis.chokePoint ? (
+                <div className="space-y-1">
+                  <div className="text-slate-200">
+                    #1 Choke Point: <strong className="text-amber-300">{ctemAnalysis.chokePoint.hostname}</strong>{' '}
+                    (eliminates {ctemAnalysis.chokePoint.eliminatedPct}% of attack paths)
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      pushUndo(simState);
+                      setSimState((prev) =>
+                        applyRecommendedCtemHardening(prev, ctemAnalysis.chokePoint!.nodeId)
+                      );
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]"
+                  >
+                    Apply Recommended Hardening
+                  </button>
+                </div>
+              ) : (
+                <div className="text-emerald-300">
+                  All crown-jewel attack paths are mitigated.
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Selected Link Disconnect & Fault Injection Pill */}
           {selectedLink && (
             <div className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 bg-cyber-card/95 px-3 py-1.5 rounded-xl border border-cyan-400/50 text-xs font-mono shadow-lg">
               <span className="text-cyan-300">
                 Link: {selectedLink.srcPort} ↔ {selectedLink.dstPort} ({selectedLink.faultMode && selectedLink.faultMode !== 'none' ? selectedLink.faultMode.toUpperCase() : selectedLink.medium})
               </span>
+              {(() => {
+                const aNode = simState.nodes.find((n) => n.id === selectedLink.srcNodeId);
+                const bNode = simState.nodes.find((n) => n.id === selectedLink.dstNodeId);
+                const pqcEligible =
+                  (aNode && (aNode.type === 'vpn-gateway' || aNode.type === 'load-balancer' || aNode.type === 'router')) ||
+                  (bNode && (bNode.type === 'vpn-gateway' || bNode.type === 'load-balancer' || bNode.type === 'router'));
+                if (!pqcEligible) return null;
+                const isPqc = selectedLink.tlsMode === 'pqc-hybrid';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setSimState((prev) => toggleLinkTlsMode(prev, selectedLink.id))}
+                    className={`px-2 py-0.5 rounded border text-[11px] font-bold ${
+                      isPqc
+                        ? 'bg-emerald-600/90 border-emerald-400 text-white'
+                        : 'bg-cyber-panel border-amber-400/50 text-amber-200 hover:border-emerald-400'
+                    }`}
+                    title="Toggle TLS 1.3 Key Exchange Mode"
+                  >
+                    {isPqc ? 'QUANTUM-SAFE (X25519MLKEM768)' : 'Classical TLS (RSA/ECDH) → Upgrade PQC'}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() =>
@@ -2097,22 +2386,27 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   const isAlertPath =
                     highlightedPathIds.includes(link.srcNodeId) &&
                     highlightedPathIds.includes(link.dstNodeId);
+                  const isCtemAttackLink =
+                    showCtemOverlay &&
+                    ctemExposedEdgeKeys.has(`${link.srcNodeId}::${link.dstNodeId}`);
                   const isFaultDown = link.adminUp === false || link.faultMode === 'down';
                   const isFaultDegraded =
                     link.faultMode === 'packet-loss' || link.faultMode === 'high-latency';
                   const stroke = isFaultDown
                     ? '#ef4444'
-                    : isFaultDegraded
+                    : isCtemAttackLink
                       ? '#f59e0b'
-                      : isAlertPath
-                        ? '#f43f5e'
-                        : isLinkSelected
-                          ? '#22d3ee'
-                          : link.medium === 'fiber'
-                            ? '#38bdf8'
-                            : link.medium === 'encrypted-vpn'
-                              ? '#a855f7'
-                              : '#64748b';
+                      : isFaultDegraded
+                        ? '#f59e0b'
+                        : isAlertPath
+                          ? '#f43f5e'
+                          : isLinkSelected
+                            ? '#22d3ee'
+                            : link.medium === 'fiber'
+                              ? '#38bdf8'
+                              : link.medium === 'encrypted-vpn'
+                                ? '#a855f7'
+                                : '#64748b';
                   const mx = (cs.x + cd.x) / 2;
                   const my = (cs.y + cd.y) / 2;
                   const pathD = `M ${cs.x} ${cs.y} C ${mx} ${cs.y}, ${mx} ${cd.y}, ${cd.x} ${cd.y}`;
@@ -2147,10 +2441,12 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                         d={pathD}
                         fill="none"
                         stroke={stroke}
-                        strokeWidth={isLinkSelected ? 4 : 2.5}
-                        strokeDasharray={link.medium === 'encrypted-vpn' ? '6 4' : undefined}
-                        strokeOpacity={isLinkSelected ? 1 : 0.78}
-                        className="pointer-events-none"
+                        strokeWidth={isCtemAttackLink ? 4 : isLinkSelected ? 4 : 2.5}
+                        strokeDasharray={
+                          isCtemAttackLink ? '8 4' : link.medium === 'encrypted-vpn' ? '6 4' : undefined
+                        }
+                        strokeOpacity={isCtemAttackLink || isLinkSelected ? 1 : 0.78}
+                        className={`pointer-events-none ${isCtemAttackLink ? 'animate-pulse' : ''}`}
                       />
                       <rect
                         x={mx - 36}
@@ -2174,6 +2470,31 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                       >
                         {link.srcPort}↔{link.dstPort}
                       </text>
+                      {link.tlsMode === 'pqc-hybrid' && (
+                        <g className="pointer-events-none">
+                          <rect
+                            x={mx - 42}
+                            y={my - 25}
+                            width="84"
+                            height="13"
+                            rx="4"
+                            fill="#064e3b"
+                            stroke="#34d399"
+                            strokeWidth="1"
+                          />
+                          <text
+                            x={mx}
+                            y={my - 16}
+                            textAnchor="middle"
+                            fill="#a7f3d0"
+                            fontSize="7.5"
+                            fontFamily="monospace"
+                            fontWeight="bold"
+                          >
+                            QUANTUM-SAFE
+                          </text>
+                        </g>
+                      )}
                       {showLinkTelemetry && (() => {
                         const ls = simState.linkStats?.[link.id];
                         const mbps = ls?.mbps ?? 0;
@@ -2228,6 +2549,16 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   const color = isBenign ? '#22c55e' : '#f43f5e';
                   return (
                     <g key={pkt.id} transform={`translate(${pos.x}, ${pos.y})`}>
+                      {pkt.rerouted && (
+                        <circle
+                          r="15"
+                          fill="none"
+                          stroke="#f59e0b"
+                          strokeWidth="1.8"
+                          strokeDasharray="3 2"
+                          className="animate-spin"
+                        />
+                      )}
                       <circle r="11" fill={color} fillOpacity="0.22" />
                       <circle r="5.5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
                       <rect x="-24" y="-23" width="48" height="14" rx="3" fill="#0f172a" stroke={color} />
@@ -2275,6 +2606,9 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                 const isBlastTarget = Boolean(
                   showBlastRadius && blastRadius?.reachableNodeIds.includes(node.id)
                 );
+                const isCtemChokePoint = Boolean(
+                  showCtemOverlay && ctemAnalysis?.chokePoint?.nodeId === node.id
+                );
                 const activeTraffic = simState.packets.some((p) => p.pathNodeIds.includes(node.id));
                 const center = nodeCenter(node);
 
@@ -2313,19 +2647,43 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                       });
                     }}
                     className={`pointer-events-auto group absolute rounded-xl p-2 bg-cyber-card/95 border-2 transition-shadow cursor-move flex flex-col justify-between ${
-                      isAlertHighlighted
-                        ? 'border-rose-400 ring-4 ring-rose-500/40 animate-pulse'
-                        : isSelected
-                          ? 'border-info shadow-lg shadow-info/25'
-                        : isBlastTarget
-                          ? 'border-amber-400 ring-2 ring-amber-400/50 shadow-lg shadow-amber-500/20'
-                          : node.policies.quarantineHost
-                            ? 'border-amber-400 opacity-80'
-                            : node.compromised
-                              ? 'border-attacker'
-                              : 'border-cyber-border hover:border-info/60'
+                      isCtemChokePoint
+                        ? 'border-rose-500 ring-4 ring-rose-500/50 animate-pulse shadow-lg shadow-rose-500/30'
+                        : isAlertHighlighted
+                          ? 'border-rose-400 ring-4 ring-rose-500/40 animate-pulse'
+                          : isSelected
+                            ? 'border-info shadow-lg shadow-info/25'
+                            : isBlastTarget
+                              ? 'border-amber-400 ring-2 ring-amber-400/50 shadow-lg shadow-amber-500/20'
+                              : node.policies.quarantineHost
+                                ? 'border-amber-400 opacity-80'
+                                : node.compromised
+                                  ? 'border-attacker'
+                                  : 'border-cyber-border hover:border-info/60'
                     }`}
                   >
+                    {/* CTEM #1 Choke-Point Target Badge */}
+                    {isCtemChokePoint && ctemAnalysis?.chokePoint && (
+                      <div
+                        className="absolute -top-7 left-0 z-20 flex items-center gap-1 bg-rose-600 text-white rounded-lg px-1.5 py-0.5 shadow-lg text-[9px] font-mono font-bold whitespace-nowrap"
+                        onPointerDown={(e) => e.stopPropagation()}
+                      >
+                        <span>CHOKE POINT ({ctemAnalysis.chokePoint.eliminatedPct}%)</span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            pushUndo(simState);
+                            setSimState((prev) =>
+                              applyRecommendedCtemHardening(prev, node.id)
+                            );
+                          }}
+                          className="px-1.5 py-0.2 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+                        >
+                          Apply Recommended Hardening
+                        </button>
+                      </div>
+                    )}
                     {/* Floating Quick-Action Bar on Selected/Hovered Node */}
                     <div
                       className={`absolute -top-7 right-0 flex items-center gap-1 bg-cyber-card border border-cyber-border rounded-lg px-1.5 py-0.5 shadow-md transition-opacity ${
@@ -2378,6 +2736,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                         activeTraffic={activeTraffic}
                         blockedPulse={blockedPulseNodeId === node.id}
                         compromised={node.compromised}
+                        mtlsEnabled={node.mtlsEnabled}
                       />
                       <div className="min-w-0 flex-1">
                         {editingNodeId === node.id ? (
@@ -2432,11 +2791,37 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                       </div>
                     </div>
 
-                    {/* WASM DPI ACTIVE badge */}
-                    {node.wasmActive && (
-                      <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded bg-purple-600 text-white text-[8px] font-mono font-bold tracking-wider shadow">
-                        WASM DPI ACTIVE
-                      </span>
+                    {/* Stage 1 XDP FAST-PATH, Stage 2 WASM DPI ACTIVE, SPIFFE mTLS & HA badges */}
+                    {(node.xdpActive || node.wasmActive || node.mtlsEnabled || (node.haGroupId && node.haRole)) && (
+                      <div className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1 whitespace-nowrap">
+                        {node.haGroupId && node.haRole && (
+                          <span
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded border text-[8px] font-mono font-bold tracking-wider shadow ${
+                              node.haRole === 'ACTIVE'
+                                ? 'bg-emerald-600/95 border-emerald-300 text-white'
+                                : 'bg-amber-600/95 border-amber-300 text-white'
+                            }`}
+                          >
+                            HA-{node.haRole}
+                          </span>
+                        )}
+                        {node.mtlsEnabled && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-700/95 border border-emerald-300/70 text-emerald-100 text-[8px] font-mono font-bold tracking-wider shadow">
+                            SPIFFE mTLS
+                          </span>
+                        )}
+                        {node.xdpActive && (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-cyan-600/95 border border-amber-300/70 text-amber-200 text-[8px] font-mono font-bold tracking-wider shadow">
+                            <Shield className="w-2.5 h-2.5 text-amber-300" />
+                            XDP FAST-PATH
+                          </span>
+                        )}
+                        {node.wasmActive && (
+                          <span className="px-1.5 py-0.2 rounded bg-purple-600 text-white text-[8px] font-mono font-bold tracking-wider shadow">
+                            WASM DPI ACTIVE
+                          </span>
+                        )}
+                      </div>
                     )}
 
                     {/* Interactive Port Handles */}
@@ -2872,7 +3257,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   <button
                     type="button"
                     disabled={simState.packetHistory.length === 0}
-                    onClick={() => downloadPcapFile(simState.packetHistory)}
+                    onClick={() => void handleExportPcap()}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-info/20 border border-info/40 text-info hover:bg-info/30 text-[11px] font-mono font-bold disabled:opacity-40"
                   >
                     <Download className="w-3 h-3" />
@@ -2896,8 +3281,52 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                       {selectedPacket.tcpState || 'STATELESS'}
                       {selectedPacket.failureCode ? ` | Fault: ${selectedPacket.failureCode}` : ''}
                     </div>
+                    {(selectedPacket.spiffePeerId || selectedPacket.mtlsVerified || selectedPacket.failureCode === 'MTLS_HANDSHAKE_FAILED') && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        {selectedPacket.spiffePeerId && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300">
+                            SPIFFE SVID: {selectedPacket.spiffePeerId}
+                          </span>
+                        )}
+                        {selectedPacket.mtlsVerified && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-600/30 border border-emerald-400/50 text-emerald-200 font-bold">
+                            mTLS Verified
+                          </span>
+                        )}
+                        {selectedPacket.failureCode === 'MTLS_HANDSHAKE_FAILED' && (
+                          <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-400/50 text-rose-300 font-bold">
+                            MTLS_HANDSHAKE_FAILED
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {selectedPacket.pqcStatus && (
+                      <div
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold text-[10px] ${
+                          selectedPacket.pqcStatus === 'QUANTUM_SAFE'
+                            ? 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-300'
+                            : 'bg-rose-500/20 border border-rose-400/50 text-rose-300'
+                        }`}
+                      >
+                        {selectedPacket.pqcStatus === 'QUANTUM_SAFE'
+                          ? 'QUANTUM-SAFE (X25519 + ML-KEM-768)'
+                          : 'PQC_VULNERABLE: Classical TLS (Harvest Now, Decrypt Later Risk)'}
+                      </div>
+                    )}
                     {selectedPacket.blockReason && (
-                      <div className="text-emerald-300">Policy: {selectedPacket.blockReason}</div>
+                      <div className="space-y-1">
+                        <div className="text-emerald-300">Policy: {selectedPacket.blockReason}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[10px] text-slate-400">MITRE D3FEND:</span>
+                          {renderD3fendPills(
+                            resolveD3fendForProtocol(
+                              selectedPacket.protocol,
+                              selectedPacket.mitreId,
+                              selectedPacket.blockReason
+                            )
+                          )}
+                        </div>
+                      </div>
                     )}
                     <div className="text-slate-300 whitespace-pre-wrap">{selectedPacket.payload}</div>
                     <pre className="text-[10px] text-slate-400 pt-1 border-t border-slate-700 overflow-x-auto">
@@ -3045,6 +3474,88 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   </div>
                 </div>
 
+                {/* SPIFFE / mTLS Zero-Trust Workload Identity */}
+                <div className="p-2.5 rounded-lg bg-cyber-card border border-emerald-500/40 space-y-2 light-subpanel">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-mono uppercase font-bold text-emerald-300">
+                      SPIFFE / mTLS Zero-Trust Workload Identity
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedNode.mtlsEnabled)}
+                        onChange={(e) =>
+                          updateSelectedNode((n) => ({
+                            ...n,
+                            mtlsEnabled: e.target.checked,
+                            spiffeId:
+                              n.spiffeId ||
+                              `spiffe://cybersim.local/ns/prod/sa/${n.type}`,
+                          }))
+                        }
+                      />
+                      <span>Enforce mTLS</span>
+                    </label>
+                  </div>
+                  <input
+                    type="text"
+                    value={selectedNode.spiffeId || ''}
+                    placeholder="spiffe://cybersim.local/ns/prod/sa/workload"
+                    onChange={(e) =>
+                      updateSelectedNode((n) => ({ ...n, spiffeId: e.target.value }))
+                    }
+                    className="w-full px-2.5 py-1 rounded bg-cyber-panel border border-cyber-border text-emerald-200 font-mono text-[11px]"
+                  />
+                </div>
+
+                {(selectedNode.type === 'router' || selectedNode.type === 'firewall') && (
+                  <div className="p-2.5 rounded-lg bg-cyber-card border border-amber-500/40 space-y-2 light-subpanel">
+                    <div className="text-[10px] font-mono uppercase font-bold text-amber-300">
+                      VRRP High Availability Peer Pairing
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                      <input
+                        type="text"
+                        value={selectedNode.haGroupId || ''}
+                        placeholder="HA Group (e.g. vrrp-1)"
+                        onChange={(e) =>
+                          updateSelectedNode((n) => ({
+                            ...n,
+                            haGroupId: e.target.value.trim() || undefined,
+                            haRole: n.haRole || 'ACTIVE',
+                          }))
+                        }
+                        className="px-2 py-1 rounded bg-cyber-panel border border-cyber-border text-white"
+                      />
+                      <select
+                        value={selectedNode.haRole || 'ACTIVE'}
+                        onChange={(e) =>
+                          updateSelectedNode((n) => ({
+                            ...n,
+                            haRole: e.target.value as 'ACTIVE' | 'STANDBY',
+                          }))
+                        }
+                        className="px-2 py-1 rounded bg-cyber-panel border border-cyber-border text-amber-300"
+                      >
+                        <option value="ACTIVE">HA-ACTIVE</option>
+                        <option value="STANDBY">HA-STANDBY</option>
+                      </select>
+                      <input
+                        type="text"
+                        value={selectedNode.haVip || ''}
+                        placeholder="VIP (e.g. 10.0.1.254)"
+                        onChange={(e) =>
+                          updateSelectedNode((n) => ({
+                            ...n,
+                            haVip: e.target.value.trim() || undefined,
+                          }))
+                        }
+                        className="px-2 py-1 rounded bg-cyber-panel border border-cyber-border text-cyan-200"
+                      />
+                    </div>
+                  </div>
+                )}
+
                 {/* Listening Ports & Health Slider */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-2.5 rounded-lg bg-cyber-card border border-cyber-border light-subpanel">
                   <div className="space-y-1.5">
@@ -3142,19 +3653,24 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   ).map(([key, label]) => (
                     <label
                       key={key}
-                      className="flex items-center justify-between p-2 rounded-lg bg-cyber-card border border-cyber-border cursor-pointer light-subpanel"
+                      className="flex flex-col gap-1 p-2 rounded-lg bg-cyber-card border border-cyber-border cursor-pointer light-subpanel"
                     >
-                      <span className="text-slate-200 text-[11px]">{label}</span>
-                      <input
-                        type="checkbox"
-                        checked={selectedNode.policies[key]}
-                        onChange={(e) =>
-                          updateSelectedNode((n) => ({
-                            ...n,
-                            policies: { ...n.policies, [key]: e.target.checked },
-                          }))
-                        }
-                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-200 text-[11px]">{label}</span>
+                        <input
+                          type="checkbox"
+                          checked={selectedNode.policies[key]}
+                          onChange={(e) =>
+                            updateSelectedNode((n) => ({
+                              ...n,
+                              policies: { ...n.policies, [key]: e.target.checked },
+                            }))
+                          }
+                        />
+                      </div>
+                      {selectedNode.policies[key] && (
+                        <div>{renderD3fendPills(resolveD3fendForPolicyPreset(key))}</div>
+                      )}
                     </label>
                   ))}
                 </div>
@@ -3232,9 +3748,12 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                         key={r.id}
                         className="flex items-center justify-between gap-2 p-2 rounded-lg bg-cyber-card border border-cyber-border font-mono text-[11px]"
                       >
-                        <span className="text-slate-200 truncate">
-                          #{idx + 1} {r.description}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <span className="text-slate-200 truncate">
+                            #{idx + 1} {r.description}
+                          </span>
+                          {r.action !== 'ALLOW' && renderD3fendPills(resolveD3fendForAclRule(r))}
+                        </div>
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
@@ -3436,32 +3955,271 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   </table>
                 </div>
               </div>
+
+              {/* VRRP & Dynamic Failover Events */}
+              <div className="border border-cyber-border rounded-lg overflow-hidden">
+                <div className="px-3 py-1.5 bg-cyber-card border-b border-cyber-border font-mono font-bold text-[11px] text-amber-300">
+                  VRRP &amp; Dynamic Routing Failover Events ({(simState.failoverEvents || []).length})
+                </div>
+                <div className="p-2 space-y-1 max-h-28 overflow-y-auto font-mono text-[10.5px]">
+                  {(simState.failoverEvents || []).length === 0 ? (
+                    <div className="text-slate-400 p-1">
+                      No failover or VRRP promotions recorded yet. Set a primary link Admin DOWN or isolate an HA-ACTIVE node to trigger automatic failover.
+                    </div>
+                  ) : (
+                    (simState.failoverEvents || []).map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-amber-500/10 border border-amber-400/30"
+                      >
+                        <span className="font-bold text-amber-300">[{ev.timestamp}] {ev.event}</span>
+                        <span className="text-slate-200 truncate">{ev.detail}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
-          {/* TAB 5: QUICKJS WASM PACKET SCRIPT */}
+          {/* TAB 5: TWO-STAGE eBPF/XDP + QUICKJS WASM PACKET SCRIPT */}
           {drawerTab === 'wasm' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 text-xs">
               <div className="lg:col-span-7 space-y-2.5">
+                {/* Stage 1: eBPF / XDP Fast-Path Filter */}
+                <div className="p-2.5 rounded-xl bg-cyber-card border border-cyan-500/40 space-y-2 light-subpanel">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-cyan-300 flex items-center gap-1.5">
+                      <Shield className="w-4 h-4 text-amber-300" />
+                      <span>
+                        Stage 1: eBPF / XDP Fast-Path Filter (&lt;0.05ms Pre-Handshake)
+                      </span>
+                    </span>
+                    {selectedNode && XDP_ELIGIBLE_NODE_TYPES.has(selectedNode.type) ? (
+                      <button
+                        type="button"
+                        onClick={handleToggleXdpOnSelectedNode}
+                        className={`px-2.5 py-1 rounded-lg font-bold text-[11px] border ${
+                          selectedNode.xdpActive
+                            ? 'bg-cyan-600 text-white border-amber-300'
+                            : 'bg-cyber-panel border-cyber-border text-slate-200 hover:border-cyan-400 light-pill'
+                        }`}
+                      >
+                        {selectedNode.xdpActive ? 'XDP FAST-PATH ACTIVE' : 'Enable XDP Fast-Path'}
+                      </button>
+                    ) : (
+                      <span className="text-[10px] font-mono text-slate-400">
+                        Select waf, firewall, or load-balancer
+                      </span>
+                    )}
+                  </div>
+                  {selectedNode && XDP_ELIGIBLE_NODE_TYPES.has(selectedNode.type) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] font-mono text-slate-400 uppercase">
+                          Rate-Limit Threshold (pps)
+                        </span>
+                        <input
+                          type="number"
+                          min={50}
+                          max={100000}
+                          value={(selectedNode.xdpConfig || DEFAULT_XDP_CONFIG).rateLimitPps}
+                          onChange={(e) =>
+                            handleUpdateXdpConfig({
+                              rateLimitPps: Math.max(50, Number(e.target.value) || 500),
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded bg-cyber-panel border border-cyber-border font-mono text-amber-200"
+                        />
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] font-mono text-slate-400 uppercase">
+                          Blocked Source CIDRs
+                        </span>
+                        <input
+                          type="text"
+                          value={(selectedNode.xdpConfig || DEFAULT_XDP_CONFIG).blockedCidrs.join(', ')}
+                          onChange={(e) =>
+                            handleUpdateXdpConfig({
+                              blockedCidrs: e.target.value
+                                .split(',')
+                                .map((s) => s.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                          className="w-full px-2 py-1 rounded bg-cyber-panel border border-cyber-border font-mono text-cyan-200"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between px-2.5 py-1.5 rounded bg-cyber-panel border border-cyber-border cursor-pointer self-end">
+                        <span className="text-slate-200 text-[10px] font-mono">
+                          Drop SYN_FLOOD Pre-SYN
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={(selectedNode.xdpConfig || DEFAULT_XDP_CONFIG).dropSynFlood}
+                          onChange={(e) =>
+                            handleUpdateXdpConfig({ dropSynFlood: e.target.checked })
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+
+                {/* Stage 2: User-Space L7 QuickJS Wasm DPI + YARA/Sigma Transpiler */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-white flex items-center gap-1.5">
                     <Cpu className="w-4 h-4 text-purple-400" />
-                    <span>QuickJS Wasm DPI Script ({selectedNode?.hostname || 'No node selected'})</span>
+                    <span>Stage 2: L7 QuickJS Wasm DPI ({selectedNode?.hostname || 'No node selected'})</span>
                   </span>
-                  {selectedNode && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={handleToggleWasmOnSelectedNode}
-                      className={`px-3 py-1 rounded-lg font-bold text-[11px] border ${
-                        selectedNode.wasmActive
-                          ? 'bg-purple-600 text-white border-purple-400'
-                          : 'bg-cyber-card border-cyber-border text-slate-200 hover:border-purple-400 light-pill'
+                      onClick={() => setShowRuleImporter((v) => !v)}
+                      className={`px-2.5 py-1 rounded-lg font-bold text-[11px] border ${
+                        showRuleImporter
+                          ? 'bg-amber-600 text-white border-amber-400'
+                          : 'bg-cyber-card border-cyber-border text-amber-300 hover:border-amber-400 light-pill'
                       }`}
                     >
-                      {selectedNode.wasmActive ? 'WASM DPI ACTIVE (Click to Disable)' : 'Activate on Selected Node'}
+                      {showRuleImporter ? 'Hide YARA / Sigma' : 'Import YARA / Sigma Rule'}
                     </button>
-                  )}
+                    {selectedNode && (
+                      <button
+                        type="button"
+                        onClick={handleToggleWasmOnSelectedNode}
+                        className={`px-3 py-1 rounded-lg font-bold text-[11px] border ${
+                          selectedNode.wasmActive
+                            ? 'bg-purple-600 text-white border-purple-400'
+                            : 'bg-cyber-card border-cyber-border text-slate-200 hover:border-purple-400 light-pill'
+                        }`}
+                      >
+                        {selectedNode.wasmActive ? 'WASM DPI ACTIVE (Click to Disable)' : 'Activate on Selected Node'}
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {showRuleImporter && (
+                  <div className="p-2.5 rounded-xl bg-cyber-card border border-amber-500/40 space-y-2 light-subpanel">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRuleKind('yara');
+                            setRuleSource(DETECTION_RULE_TEMPLATES[0].source);
+                            setRuleCompileMsg(null);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            ruleKind === 'yara'
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-cyber-panel text-slate-300'
+                          }`}
+                        >
+                          YARA Rule
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRuleKind('sigma');
+                            setRuleSource(
+                              DETECTION_RULE_TEMPLATES.find((t) => t.kind === 'sigma')!.source
+                            );
+                            setRuleCompileMsg(null);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            ruleKind === 'sigma'
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-cyber-panel text-slate-300'
+                          }`}
+                        >
+                          Sigma YAML
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (ruleKind === 'yara') {
+                            const compiled = compileYaraToWasm(ruleSource);
+                            if (!compiled.ok) {
+                              setRuleCompileMsg(`Error: ${compiled.error}`);
+                              return;
+                            }
+                            setWasmDraftScript(compiled.wasmCode);
+                            if (selectedNode) {
+                              pushUndo(simState);
+                              updateSelectedNode((n) => ({
+                                ...n,
+                                wasmScript: compiled.wasmCode,
+                                wasmActive: true,
+                              }));
+                            }
+                            setRuleCompileMsg(
+                              `Compiled YARA [${compiled.ruleName}] (${compiled.strings.length} pattern(s)) & deployed to ${selectedNode?.hostname || 'draft editor'}.`
+                            );
+                          } else {
+                            const compiled = compileSigmaToSiemRule(ruleSource);
+                            if (!compiled.ok) {
+                              setRuleCompileMsg(`Error: ${compiled.error}`);
+                              return;
+                            }
+                            setActiveSigmaRules((prev) => [
+                              compiled,
+                              ...prev.filter((r) => r.id !== compiled.id),
+                            ]);
+                            setWasmDraftScript(compiled.wasmCode);
+                            if (selectedNode) {
+                              pushUndo(simState);
+                              updateSelectedNode((n) => ({
+                                ...n,
+                                wasmScript: compiled.wasmCode,
+                                wasmActive: true,
+                              }));
+                            }
+                            setRuleCompileMsg(
+                              `Compiled Sigma [${compiled.title}] (${compiled.level}) & deployed to SIEM + ${selectedNode?.hostname || 'draft editor'}.`
+                            );
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px]"
+                      >
+                        Compile &amp; Deploy to Node
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {DETECTION_RULE_TEMPLATES.map((tpl) => (
+                        <button
+                          key={tpl.id}
+                          type="button"
+                          onClick={() => {
+                            setRuleKind(tpl.kind);
+                            setRuleSource(tpl.source);
+                            setRuleCompileMsg(null);
+                          }}
+                          className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-[10px] font-mono text-amber-200 hover:border-amber-400"
+                        >
+                          {tpl.label}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      rows={5}
+                      value={ruleSource}
+                      onChange={(e) => setRuleSource(e.target.value)}
+                      className="w-full p-2.5 rounded-lg code-surface border border-cyber-border font-mono text-[10.5px]"
+                    />
+                    {ruleCompileMsg && (
+                      <div
+                        className={`text-[10.5px] font-mono ${
+                          ruleCompileMsg.startsWith('Error:') ? 'text-rose-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        {ruleCompileMsg}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="flex flex-wrap gap-1.5">
                   {WASM_DPI_TEMPLATES.map((tpl) => (
@@ -3557,7 +4315,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                 </div>
                 <button
                   type="button"
-                  onClick={() => downloadNocReport(simState, avgWasmEvalMs)}
+                  onClick={() => void handleExportNocReport()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info text-white font-bold hover:bg-info/90"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -3692,6 +4450,104 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                   </div>
                 </div>
               </div>
+
+              {/* Autonomous SOAR Playbooks Control Card */}
+              {(() => {
+                const soarState = simState.soar || createInitialSoarState();
+                return (
+                  <div className="p-3 rounded-xl bg-cyber-card border border-indigo-500/40 space-y-3 light-subpanel">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-mono">
+                        <ShieldAlert className="w-4 h-4 text-indigo-400" />
+                        <span className="font-bold text-white">Autonomous SOAR Playbooks</span>
+                        <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/40 text-cyan-300 text-[10px]">
+                          MTTD: {soarState.avgMttdMs.toFixed(1)}ms
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px]">
+                          MTTR: {soarState.avgMttrMs.toFixed(1)}ms
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/40 text-amber-300 text-[10px]">
+                          .pcap Snapshots: {soarState.pcapSnapshotsTriggered}
+                        </span>
+                      </div>
+                      {soarState.pcapSnapshotsTriggered > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleExportPcap()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-600/90 hover:bg-amber-500 text-white text-[10px] font-bold"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Download Forensic .pcap</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                      {/* Playbook Toggles */}
+                      <div className="lg:col-span-6 space-y-1.5">
+                        {SOAR_PLAYBOOK_DEFINITIONS.map((pb) => {
+                          const enabled = soarState.playbooks[pb.id as SoarPlaybookId];
+                          return (
+                            <label
+                              key={pb.id}
+                              className="flex items-start justify-between gap-2 p-2 rounded-lg bg-cyber-panel border border-cyber-border cursor-pointer"
+                            >
+                              <div className="space-y-0.5 min-w-0">
+                                <div className="font-bold text-slate-100 text-[11px]">{pb.name}</div>
+                                <div className="font-mono text-[10px] text-cyan-300">{pb.triggerRule}</div>
+                                <div className="text-[10px] text-slate-400">{pb.actionSummary}</div>
+                              </div>
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={() =>
+                                  setSimState((prev) => ({
+                                    ...prev,
+                                    soar: toggleSoarPlaybook(prev.soar, pb.id),
+                                  }))
+                                }
+                                className="mt-1 shrink-0"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      {/* Live Execution Audit Log */}
+                      <div className="lg:col-span-6 border border-cyber-border rounded-lg bg-cyber-panel overflow-hidden">
+                        <div className="px-3 py-1.5 bg-cyber-card/70 border-b border-cyber-border font-mono font-bold text-[10.5px] text-indigo-300">
+                          Live SOAR Execution Audit Log ({soarState.auditLog.length})
+                        </div>
+                        <div className="p-2 space-y-1.5 max-h-44 overflow-y-auto font-mono text-[10.5px]">
+                          {soarState.auditLog.length === 0 ? (
+                            <div className="text-slate-400 p-2">
+                              No SOAR playbooks triggered yet. Launch C2_BEACON, Honeypot probe, or SYN_FLOOD to observe autonomous containment.
+                            </div>
+                          ) : (
+                            soarState.auditLog.map((entry) => (
+                              <div
+                                key={entry.id}
+                                className="p-2 rounded bg-indigo-500/10 border border-indigo-400/30 space-y-0.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-indigo-300 truncate">
+                                    [{entry.timestamp}] {entry.playbookName}
+                                  </span>
+                                  <span className="text-emerald-300 shrink-0">
+                                    MTTD {entry.mttdMs}ms / MTTR {entry.mttrMs}ms
+                                  </span>
+                                </div>
+                                <div className="text-amber-300 text-[10px]">{entry.triggerDetail}</div>
+                                <div className="text-slate-200 text-[10px]">{entry.actionTaken}</div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           )}
           </div>
@@ -3706,6 +4562,89 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
           className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-lg bg-cyber-card/90 border border-cyan-400 text-xs font-bold text-cyan-200 shadow-lg"
         >
           + {paletteDrag.name}
+        </div>
+      )}
+
+      {/* Chain-of-Custody SHA-256 Forensic Toast */}
+      {lastForensicCustody && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-md p-3 rounded-xl bg-cyber-panel border border-emerald-400/60 shadow-2xl text-[11px] font-mono space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>
+                Chain-of-Custody ({lastForensicCustody.kind.toUpperCase()})
+                {lastForensicCustody.attested ? ' • Ledger Attested' : ''}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setLastForensicCustody(null)}
+              className="text-slate-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="text-slate-300 truncate">{lastForensicCustody.filename}</div>
+          <div className="flex items-center gap-2">
+            <code className="px-2 py-1 rounded bg-cyber-card border border-cyber-border text-cyan-300 truncate flex-1">
+              SHA-256: {lastForensicCustody.sha256}
+            </code>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(lastForensicCustody.sha256);
+                setCopiedForensicSha(true);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold shrink-0"
+            >
+              <Copy className="w-3 h-3" />
+              <span>{copiedForensicSha ? 'Copied' : 'Copy SHA-256'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* MITRE D3FEND Countermeasure Detail Modal */}
+      {activeD3fendCard && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          onClick={() => setActiveD3fendCard(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-cyber-panel border border-emerald-400/50 p-5 space-y-3 shadow-2xl text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-mono font-bold">
+                  {activeD3fendCard.id}
+                </span>
+                <h3 className="text-sm font-bold text-white">{activeD3fendCard.name}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveD3fendCard(null)}
+                className="p-1 text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-[11px] font-mono text-cyan-300">
+              Tactic: {activeD3fendCard.tactic} | Counters MITRE ATT&amp;CK:{' '}
+              {activeD3fendCard.mitreAttackIds.join(', ')}
+            </div>
+            <p className="text-slate-300 leading-relaxed">{activeD3fendCard.description}</p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <a
+                href={activeD3fendCard.url}
+                target="_blank"
+                rel="noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold"
+              >
+                Open MITRE D3FEND Reference ↗
+              </a>
+            </div>
+          </div>
         </div>
       )}
     </div>

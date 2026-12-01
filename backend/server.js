@@ -8,6 +8,7 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
+import { z } from 'zod';
 import 'dotenv/config';
 
 import { loadEnvConfig } from './validators.js';
@@ -138,6 +139,16 @@ function initDatabase(dbPath) {
       adversarial_tests_json TEXT NOT NULL DEFAULT '[]',
       created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
       creator_name TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS forensic_evidence_ledger (
+      id TEXT PRIMARY KEY,
+      sha256 TEXT NOT NULL UNIQUE,
+      artifact_type TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      topology_hash TEXT,
+      operator_id TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
   `);
@@ -1086,6 +1097,77 @@ export function createApp(options = {}) {
     res.json({
       telemetry: getMetrics(),
       auditLogs: rows.map(formatAuditLog),
+      traceId: req.traceId || null,
+    });
+  });
+
+  // Chain-of-Custody Forensic Evidence Ledger Endpoints
+  const forensicAttestSchema = z.object({
+    sha256: z.string().regex(/^[a-f0-9]{64}$/i, 'sha256 must be a 64-character hex digest'),
+    artifactType: z.enum(['pcap', 'noc-report']),
+    filename: z.string().min(1).max(200),
+    topologyHash: z.string().max(128).optional(),
+  });
+
+  app.post('/api/forensics/attest', requireAuth, validateWithAudit({ body: forensicAttestSchema }), (req, res) => {
+    const sha256 = req.validatedBody.sha256.toLowerCase();
+    const { artifactType, filename, topologyHash = null } = req.validatedBody;
+    const now = new Date().toISOString();
+    const operatorId = req.user.username || req.user.id;
+    const existing = db
+      .prepare('SELECT * FROM forensic_evidence_ledger WHERE sha256 = ?')
+      .get(sha256);
+
+    if (existing) {
+      return res.json({
+        attested: true,
+        duplicate: true,
+        record: existing,
+        traceId: req.traceId || null,
+      });
+    }
+
+    const id = crypto.randomUUID();
+    db.prepare(
+      `INSERT INTO forensic_evidence_ledger (id, sha256, artifact_type, filename, topology_hash, operator_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, sha256, artifactType, filename, topologyHash, operatorId, now);
+
+    const record = db
+      .prepare('SELECT * FROM forensic_evidence_ledger WHERE id = ?')
+      .get(id);
+
+    logAuditEvent(req, 'FORENSIC_EVIDENCE_ATTESTED', 201, {
+      sha256,
+      artifactType,
+      filename,
+    });
+
+    res.status(201).json({
+      attested: true,
+      record,
+      traceId: req.traceId || null,
+    });
+  });
+
+  app.get('/api/forensics/verify/:sha256', (req, res) => {
+    const sha256 = String(req.params.sha256 || '').toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(sha256)) {
+      return res.status(400).json({ verified: false, error: 'Invalid SHA-256 format' });
+    }
+    const record = db
+      .prepare('SELECT * FROM forensic_evidence_ledger WHERE sha256 = ?')
+      .get(sha256);
+    if (!record) {
+      return res.status(404).json({
+        verified: false,
+        error: 'Evidence hash not found in forensic ledger',
+        traceId: req.traceId || null,
+      });
+    }
+    res.json({
+      verified: true,
+      record,
       traceId: req.traceId || null,
     });
   });
