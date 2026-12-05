@@ -119,11 +119,13 @@ import {
   DETECTION_RULE_TEMPLATES,
 } from '@/simulation/detectionRuleCompiler';
 import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
+import { ATTACK_TOPOLOGY_PRESETS } from '@/data/attackTopologies';
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 import { GuideHighlightTarget, TopologyGuideDrawer } from './TopologyGuideDrawer';
 
 interface NetworkSimulatorWorkbenchProps {
   customScenarioId?: string | null;
+  attackId?: string | null;
 }
 
 const NODE_WIDTH = 180;
@@ -213,6 +215,7 @@ const SECURITY_ZONES: SecurityZone[] = [
 
 export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps> = ({
   customScenarioId = null,
+  attackId = null,
 }) => {
   const [simState, setSimState] = useState<NetworkSimulationState>(() =>
     createInitialTopology('enterprise-dmz')
@@ -568,6 +571,42 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
       });
     });
   }, [customScenarioId]);
+
+  const loadedAttackPreset = useMemo(
+    () => (attackId && ATTACK_TOPOLOGY_PRESETS[attackId] ? ATTACK_TOPOLOGY_PRESETS[attackId] : null),
+    [attackId]
+  );
+
+  // Auto-load attack-specific topology blueprint when ?attackId=<id> is provided
+  useEffect(() => {
+    if (!loadedAttackPreset || customScenarioId) return;
+    const base = createInitialTopology('enterprise-dmz');
+    const nodes = loadedAttackPreset.nodes.map((n) => ({
+      ...n,
+      interfaces: [...n.interfaces],
+      listeningPorts: [...n.listeningPorts],
+      policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
+    }));
+    const links = loadedAttackPreset.links.map((l) => ({ ...l }));
+    setSimState({
+      ...base,
+      nodes,
+      links,
+      packets: [],
+      packetHistory: [],
+      siemAlerts: [],
+      natSessions: [],
+      failoverEvents: [],
+      stats: { totalSent: 0, delivered: 0, blocked: 0, alerted: 0, wasmDrops: 0, xdpDrops: 0 },
+    });
+    setSelectedNodeId(loadedAttackPreset.defense.targetNodeId || nodes[0]?.id || null);
+    setPktSrcId(loadedAttackPreset.killChain[1].srcNodeId);
+    setPktDstId(loadedAttackPreset.killChain[1].dstNodeId);
+    setPktProtocol(loadedAttackPreset.killChain[1].protocol);
+    if (loadedAttackPreset.defense.wasmScript) {
+      setWasmDraftScript(loadedAttackPreset.defense.wasmScript);
+    }
+  }, [loadedAttackPreset, customScenarioId]);
 
   // Sync draft Wasm script when selected node changes
   useEffect(() => {
@@ -1727,6 +1766,33 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Loaded Attack Blueprint Banner (?attackId=<id>) */}
+      {loadedAttackPreset && !activeChallenge && (
+        <div className="p-3 rounded-xl bg-cyber-panel border border-amber-400/45 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 font-bold text-white">
+              <Swords className="w-4 h-4 text-attacker" />
+              <span>Attack Blueprint Loaded: {loadedAttackPreset.title}</span>
+              <span className="px-2 py-0.5 rounded bg-cyber-card border border-cyber-border font-mono text-[10px] text-amber-300">
+                {loadedAttackPreset.mitreId}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 font-mono text-[10px] text-emerald-300">
+                {loadedAttackPreset.defense.d3fendId} · {loadedAttackPreset.defense.d3fendName}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-300">{loadedAttackPreset.summary}</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleLaunchAttackWave}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-attacker hover:bg-attacker/90 text-white font-bold"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>Run Attack Wave</span>
+          </button>
         </div>
       )}
 

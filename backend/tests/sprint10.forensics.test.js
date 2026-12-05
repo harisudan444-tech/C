@@ -62,7 +62,9 @@ describe('Sprint 10: Chain-of-Custody Forensic Evidence Ledger & Live Classroom 
   });
 
   after(async () => {
-    await new Promise((resolve) => wss.close(resolve));
+    for (const client of wss.clients) client.terminate();
+    wss.close();
+    httpServer.closeAllConnections?.();
     await new Promise((resolve) => httpServer.close(resolve));
     db.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

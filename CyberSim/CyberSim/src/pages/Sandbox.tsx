@@ -16,6 +16,7 @@ import { SecurityTerminalView } from '@/components/sandbox/SecurityTerminalView'
 import { NetworkSimulatorWorkbench } from '@/components/sandbox/NetworkSimulatorWorkbench';
 import { WasmSandboxRunner } from '@/components/sandbox/WasmSandboxRunner';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
+import { ATTACK_TOPOLOGY_PRESETS } from '@/data/attackTopologies';
 
 type SandboxMode = 'corpportal' | 'terminal' | 'range' | 'wasm';
 
@@ -23,18 +24,20 @@ export const Sandbox: React.FC = () => {
   const [searchParams] = useSearchParams();
   const customParam = searchParams.get('custom');
   const modeParam = searchParams.get('mode');
+  const attackIdParam = searchParams.get('attackId');
+  const hasValidAttackId = Boolean(attackIdParam && ATTACK_TOPOLOGY_PRESETS[attackIdParam]);
   const resolvedInitialMode: SandboxMode =
-    modeParam === 'range' ? 'range' : customParam ? 'wasm' : 'corpportal';
+    modeParam === 'range' || hasValidAttackId ? 'range' : customParam ? 'wasm' : 'corpportal';
   const [activeMode, setActiveMode] = useState<SandboxMode>(resolvedInitialMode);
   const [copilotOpen, setCopilotOpen] = useState(false);
 
   useEffect(() => {
-    if (modeParam === 'range') {
+    if (modeParam === 'range' || hasValidAttackId) {
       setActiveMode('range');
     } else if (customParam) {
       setActiveMode('wasm');
     }
-  }, [customParam, modeParam]);
+  }, [customParam, modeParam, hasValidAttackId]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 w-full space-y-6 select-text">
@@ -139,7 +142,9 @@ export const Sandbox: React.FC = () => {
       <div className="mt-4 code-surface rounded-2xl border border-cyber-border p-2">
         {activeMode === 'corpportal' && <CorpPortalView />}
         {activeMode === 'terminal' && <SecurityTerminalView />}
-        {activeMode === 'range' && <NetworkSimulatorWorkbench customScenarioId={customParam} />}
+        {activeMode === 'range' && (
+          <NetworkSimulatorWorkbench customScenarioId={customParam} attackId={attackIdParam} />
+        )}
         {activeMode === 'wasm' && <WasmSandboxRunner />}
       </div>
     </div>

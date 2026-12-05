@@ -787,6 +787,12 @@ export class ArenaManager {
     }
   }
 
+  sendJson(ws, payload) {
+    if (ws && ws.readyState === 1) {
+      ws.send(JSON.stringify(payload));
+    }
+  }
+
   sendError(ws, message) {
     if (ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'error', message }));

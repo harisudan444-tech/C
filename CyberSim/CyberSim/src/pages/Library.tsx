@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Search,
   Filter,
@@ -20,15 +20,20 @@ import {
   Activity,
 } from 'lucide-react';
 import { scenarioCatalog } from '@/scenarios/catalog';
-import { CategoryType, DifficultyType } from '@/engine/types';
+import { CategoryType, DifficultyType, Scenario } from '@/engine/types';
 import { useProgressStore } from '@/store/useProgressStore';
 import { useUIStore } from '@/store/useUIStore';
 import { decodeAssignmentBundle, AssignmentBundle } from '@/utils/assignmentBundle';
 import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 import { getCvssBadgeMeta } from '@/data/scenarioTemplates';
+import { AttackTopologyTheater } from '@/components/library/AttackTopologyTheater';
+
+type LibrarySimMode = 'inline' | 'sandbox';
+const SIM_MODE_STORAGE_KEY = 'cybersim.library.simMode';
 
 export const Library: React.FC = () => {
   const location = useLocation();
+  const navigate = useNavigate();
   const searchParams = new URLSearchParams(location.search);
   const bundleParam = searchParams.get('bundle');
 
@@ -43,6 +48,24 @@ export const Library: React.FC = () => {
   const [selectedOwasp, setSelectedOwasp] = useState<string>('all');
   const [showOnlyAssigned, setShowOnlyAssigned] = useState<boolean>(true);
   const [customScenarios, setCustomScenarios] = useState<CustomScenarioRecord[]>([]);
+  const [simMode, setSimMode] = useState<LibrarySimMode>(() => {
+    try {
+      const saved = localStorage.getItem(SIM_MODE_STORAGE_KEY);
+      return saved === 'sandbox' ? 'sandbox' : 'inline';
+    } catch {
+      return 'inline';
+    }
+  });
+  const [selectedAttack, setSelectedAttack] = useState<Scenario | null>(null);
+
+  const handleSetSimMode = (mode: LibrarySimMode) => {
+    setSimMode(mode);
+    try {
+      localStorage.setItem(SIM_MODE_STORAGE_KEY, mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     void apiClient.fetchCustomScenarios().then(setCustomScenarios);
@@ -397,16 +420,44 @@ export const Library: React.FC = () => {
 
       {/* Filter and Search Bar Section */}
       <section className="space-y-4">
-        {/* Search Input Bar */}
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search attack labs by technique, CWE, OWASP, or keyword (e.g. SQLi, ARP, SYN Flood, T1190)..."
-            className="w-full bg-cyber-panel border border-cyber-border rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-info transition-colors shadow-sm light-search-input"
-          />
+        {/* Simulation Launch Preference Switch + Search Input Bar */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search attack labs by technique, CWE, OWASP, or keyword (e.g. SQLi, ARP, SYN Flood, T1190)..."
+              className="w-full bg-cyber-panel border border-cyber-border rounded-xl pl-10 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-info transition-colors shadow-sm light-search-input"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-cyber-panel border border-cyber-border rounded-xl p-1 text-[11px] font-mono shrink-0">
+            <span className="px-2 text-slate-400 hidden sm:inline">Simulation Launch:</span>
+            <button
+              type="button"
+              onClick={() => handleSetSimMode('inline')}
+              className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors ${
+                simMode === 'inline'
+                  ? 'bg-info text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Inline Topology Preview
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSetSimMode('sandbox')}
+              className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors ${
+                simMode === 'sandbox'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              Direct Full-Range Launch
+            </button>
+          </div>
         </div>
 
         {/* Categories Bar */}
@@ -470,6 +521,54 @@ export const Library: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Inline Attack Detail & Interactive Topology Theater */}
+      {selectedAttack && (
+        <section className="bg-cyber-panel/95 border border-info/40 rounded-2xl p-5 space-y-4 shadow-xl">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                <span className="px-2 py-0.5 rounded bg-info/15 border border-info/40 text-info font-bold uppercase">
+                  {selectedAttack.category} • {selectedAttack.difficulty}
+                </span>
+                {selectedAttack.tags?.mitre && (
+                  <span className="px-2 py-0.5 rounded bg-cyber-card border border-cyber-border text-amber-300">
+                    MITRE {selectedAttack.tags.mitre}
+                  </span>
+                )}
+              </div>
+              <h2 className="text-lg font-bold text-white">{selectedAttack.title}</h2>
+              <p className="text-xs text-slate-300 max-w-3xl">{selectedAttack.summary}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link
+                to={`/sandbox?attackId=${encodeURIComponent(selectedAttack.id)}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold"
+              >
+                <Network className="w-3.5 h-3.5" />
+                <span>Open Full Range in Sandbox</span>
+              </Link>
+              <Link
+                to={`/lab/${selectedAttack.id}`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info hover:bg-info/90 text-white text-xs font-bold"
+              >
+                <span>Launch Guided Lab</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Link>
+              <button
+                type="button"
+                onClick={() => setSelectedAttack(null)}
+                aria-label="Close topology preview"
+                className="p-1.5 rounded-lg bg-cyber-card border border-cyber-border text-slate-300 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <AttackTopologyTheater attackId={selectedAttack.id} />
+        </section>
+      )}
 
       {/* Attack Scenario Grid */}
       <section>
@@ -556,13 +655,31 @@ export const Library: React.FC = () => {
                     )}
                   </div>
 
-                  <Link
-                    to={`/lab/${sc.id}`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-card hover:bg-info text-white text-xs font-semibold transition-all group-hover:border-info border border-cyber-border light-launch-btn"
-                  >
-                    <span>Launch Lab</span>
-                    <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
-                  </Link>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (simMode === 'sandbox') {
+                          navigate(`/sandbox?attackId=${encodeURIComponent(sc.id)}`);
+                        } else {
+                          setSelectedAttack(sc);
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-500/15 border border-amber-400/40 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold transition-all"
+                    >
+                      <Network className="w-3.5 h-3.5" />
+                      <span>Simulate Attack</span>
+                    </button>
+
+                    <Link
+                      to={`/lab/${sc.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-card hover:bg-info text-white text-xs font-semibold transition-all group-hover:border-info border border-cyber-border light-launch-btn"
+                    >
+                      <span>Launch Lab</span>
+                      <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition-transform" />
+                    </Link>
+                  </div>
                 </div>
               </div>
             );
