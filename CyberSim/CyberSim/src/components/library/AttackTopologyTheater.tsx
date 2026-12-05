@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
+  BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Play,
   RotateCcw,
   Shield,
@@ -10,6 +13,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { getAttackTopologyPreset } from '@/data/attackTopologies';
+import { getHardwareKnowledge } from '@/data/hardwareCatalog';
 import {
   createInitialTopology,
   NetworkNode,
@@ -17,9 +21,16 @@ import {
   NetworkSimulationState,
   spawnPacket,
   stepSimulation,
+  updateNodeProperties,
 } from '@/simulation/networkEngine';
-import { evaluatePacketWithWasm } from '@/simulation/wasmPacketHook';
+import {
+  DEFAULT_WASM_PACKET_SCRIPT,
+  DEFAULT_XDP_CONFIG,
+  evaluatePacketWithWasm,
+  XDP_ELIGIBLE_NODE_TYPES,
+} from '@/simulation/wasmPacketHook';
 import { HardwareNodeSvg } from '@/components/sandbox/HardwareNodeSvg';
+import { QuickNodePropertyModal } from '@/components/sandbox/QuickNodePropertyModal';
 
 interface AttackTopologyTheaterProps {
   attackId: string;
@@ -76,7 +87,28 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
   const [activeStageIndex, setActiveStageIndex] = useState<number>(0); // 0, 1, 2
   const [fullPlayQueue, setFullPlayQueue] = useState<number[]>([]);
   const [isAnimating, setIsAnimating] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(true);
+  const [completedSteps, setCompletedSteps] = useState<[boolean, boolean, boolean]>([
+    false,
+    false,
+    false,
+  ]);
+  const [inspectedNodeId, setInspectedNodeId] = useState<string>(preset.defense.targetNodeId);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId: string } | null>(
+    null
+  );
+  const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
+  const theaterCanvasRef = useRef<HTMLDivElement | null>(null);
   const wasmVerdictsRef = useRef<Record<string, { action: 'ALLOW' | 'DROP' | 'ALERT'; reason: string }>>({});
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [contextMenu]);
 
   // Reset theater when attackId changes
   useEffect(() => {
@@ -84,9 +116,28 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     setActiveStageIndex(0);
     setFullPlayQueue([]);
     setIsAnimating(false);
+    setCompletedSteps([false, false, false]);
+    setInspectedNodeId(preset.defense.targetNodeId);
     wasmVerdictsRef.current = {};
     setSimState(buildInitialTheaterState(attackId, false));
-  }, [attackId]);
+  }, [attackId, preset.defense.targetNodeId]);
+
+  // Auto-check interactive learning steps based on simulation activity
+  useEffect(() => {
+    const hasTraffic = simState.stats.totalSent > 0 || simState.packetHistory.length > 0;
+    const hasObservedCompromiseOrDelivery =
+      simState.nodes.some((n) => n.compromised) ||
+      simState.packetHistory.some((p) => p.verdict === 'delivered');
+    const hasDefenseActive = defenseEnabled;
+
+    if (hasTraffic || hasObservedCompromiseOrDelivery || hasDefenseActive) {
+      setCompletedSteps((prev) => [
+        prev[0] || hasTraffic,
+        prev[1] || hasObservedCompromiseOrDelivery,
+        prev[2] || hasDefenseActive,
+      ]);
+    }
+  }, [simState.stats.totalSent, simState.packetHistory, simState.nodes, defenseEnabled]);
 
   // Toggle defense on target appliance
   const handleToggleDefense = () => {
@@ -261,7 +312,16 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
           </button>
           <button
             type="button"
-            onClick={() => navigate(`/sandbox?attackId=${encodeURIComponent(attackId)}`)}
+            onClick={() => setGuideOpen((o) => !o)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-info/40 text-info hover:bg-info/15 text-xs font-semibold light-pill"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>{guideOpen ? 'Hide Guide' : 'Show Guide'}</span>
+            {guideOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate(`/sandbox?mode=attack-range&attackId=${encodeURIComponent(attackId)}`)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info hover:bg-info/90 text-white text-xs font-bold"
           >
             <span>Open in Full Cyber Range Workbench</span>
@@ -269,6 +329,86 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
           </button>
         </div>
       </div>
+
+      {/* Collapsible How to Run & Learn This Attack Guide */}
+      {guideOpen && (
+        <div className="rounded-xl bg-cyber-card/90 border border-info/35 p-3.5 space-y-3 text-xs light-subpanel">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-white">
+              <BookOpen className="w-4 h-4 text-info" />
+              <span>How to Run &amp; Learn This Attack</span>
+            </div>
+            <span className="font-mono text-[10.5px] text-emerald-300">
+              {completedSteps.filter(Boolean).length}/3 Steps Completed
+            </span>
+          </div>
+
+          <div className="text-[11.5px] text-slate-200 leading-relaxed">
+            <strong className="text-info font-mono uppercase text-[10.5px] mr-1.5">Objective:</strong>
+            {preset.learningGuide.objective}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            {/* Interactive 3-Step Run Checklist */}
+            <div className="lg:col-span-7 space-y-1.5">
+              <div className="text-[10px] font-mono uppercase text-slate-400 font-bold">
+                Interactive Walkthrough Steps
+              </div>
+              {preset.learningGuide.howToRunSteps.map((stepText, idx) => {
+                const checked = completedSteps[idx];
+                return (
+                  <label
+                    key={idx}
+                    className={`flex items-start gap-2 p-2 rounded-lg border cursor-pointer transition-colors ${
+                      checked
+                        ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-100'
+                        : 'bg-cyber-panel/80 border-cyber-border text-slate-200 hover:border-info/40'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setCompletedSteps((prev) => {
+                          const next: [boolean, boolean, boolean] = [...prev] as [
+                            boolean,
+                            boolean,
+                            boolean,
+                          ];
+                          next[idx] = !next[idx];
+                          return next;
+                        })
+                      }
+                      className="mt-0.5 accent-emerald-500 shrink-0"
+                    />
+                    <span className="text-[11px] leading-snug">{stepText}</span>
+                  </label>
+                );
+              })}
+            </div>
+
+            {/* What to Observe & Remediation Takeaway */}
+            <div className="lg:col-span-5 space-y-2">
+              <div className="p-2.5 rounded-lg bg-cyber-panel/80 border border-cyber-border space-y-1">
+                <div className="text-[10px] font-mono uppercase text-amber-300 font-bold">
+                  What to Observe
+                </div>
+                <ul className="space-y-1 text-[11px] text-slate-300 list-disc pl-4">
+                  {preset.learningGuide.whatToObserve.map((obs, i) => (
+                    <li key={i}>{obs}</li>
+                  ))}
+                </ul>
+              </div>
+              <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-400/35 text-[11px] text-emerald-200">
+                <strong className="font-mono text-[10px] uppercase text-emerald-300 block mb-0.5">
+                  Remediation Takeaway ({preset.defense.d3fendId})
+                </strong>
+                {preset.learningGuide.remediationTakeaway}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Step-by-Step Kill Chain Stepper */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
@@ -331,7 +471,12 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
       )}
 
       {/* Interactive Topology Canvas */}
-      <div className="relative w-full overflow-x-auto rounded-xl bg-cyber-canvas border border-cyber-border">
+      <div
+        ref={theaterCanvasRef}
+        onMouseDown={() => setContextMenu(null)}
+        onContextMenu={(e) => e.preventDefault()}
+        className="relative w-full overflow-x-auto rounded-xl bg-cyber-canvas border border-cyber-border"
+      >
         <div className="relative min-w-[920px] h-[370px]">
           <svg className="absolute inset-0 w-full h-full pointer-events-none">
             {simState.links.map((link) => {
@@ -387,8 +532,24 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
             return (
               <div
                 key={node.id}
+                onMouseEnter={() => setInspectedNodeId(node.id)}
+                onClick={() => {
+                  setInspectedNodeId(node.id);
+                  setContextMenu(null);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const rect = theaterCanvasRef.current?.getBoundingClientRect();
+                  const rawX = e.clientX - (rect?.left || 0);
+                  const rawY = e.clientY - (rect?.top || 0);
+                  const clampedX = Math.max(8, Math.min(rawX, (rect?.width || 760) - 224));
+                  const clampedY = Math.max(8, Math.min(rawY, (rect?.height || 360) - 210));
+                  setInspectedNodeId(node.id);
+                  setContextMenu({ x: clampedX, y: clampedY, nodeId: node.id });
+                }}
                 style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H }}
-                className={`absolute rounded-xl p-2 bg-cyber-card/95 border-2 flex items-center gap-2 transition-all ${
+                className={`absolute rounded-xl p-2 bg-cyber-card/95 border-2 flex items-center gap-2 transition-all cursor-pointer ${
                   node.compromised
                     ? 'border-rose-500 ring-4 ring-rose-500/30'
                     : wasBlockedHere
@@ -425,7 +586,190 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
             );
           })}
         </div>
+
+        {/* Theater Right-Click Context Menu */}
+        {contextMenu && (() => {
+          const ctxNode = simState.nodes.find((n) => n.id === contextMenu.nodeId);
+          if (!ctxNode) return null;
+          const isPerimeter = XDP_ELIGIBLE_NODE_TYPES.has(ctxNode.type);
+          const isInternal =
+            ctxNode.type === 'web-server' ||
+            ctxNode.type === 'database' ||
+            ctxNode.type === 'iam-idp' ||
+            ctxNode.type === 'llm-gateway';
+          return (
+            <div
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute z-30 w-52 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setQuickEditNodeId(ctxNode.id);
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left font-bold text-info hover:bg-cyber-panel"
+              >
+                Edit Device Properties...
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSimState((prev) =>
+                    updateNodeProperties(prev, ctxNode.id, {
+                      wasmActive: !ctxNode.wasmActive,
+                      wasmScript:
+                        ctxNode.wasmScript ||
+                        preset.defense.wasmScript ||
+                        DEFAULT_WASM_PACKET_SCRIPT,
+                    })
+                  );
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left text-purple-300 hover:bg-cyber-panel"
+              >
+                {ctxNode.wasmActive ? 'Disable Wasm Filter' : 'Toggle Defense / Wasm Filter'}
+              </button>
+              {isPerimeter && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSimState((prev) =>
+                      updateNodeProperties(prev, ctxNode.id, {
+                        xdpActive: !ctxNode.xdpActive,
+                        xdpConfig: ctxNode.xdpConfig || { ...DEFAULT_XDP_CONFIG },
+                      })
+                    );
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-cyan-300 hover:bg-cyber-panel"
+                >
+                  {ctxNode.xdpActive ? 'Disable eBPF / XDP' : 'Toggle eBPF / XDP Fast-Path'}
+                </button>
+              )}
+              {isInternal && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSimState((prev) =>
+                      updateNodeProperties(prev, ctxNode.id, {
+                        mtlsEnabled: !ctxNode.mtlsEnabled,
+                        spiffeId:
+                          ctxNode.spiffeId ||
+                          `spiffe://cybersim.local/ns/prod/sa/${ctxNode.type}`,
+                      })
+                    );
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-emerald-300 hover:bg-cyber-panel"
+                >
+                  {ctxNode.mtlsEnabled ? 'Disable SPIFFE mTLS' : 'Toggle SPIFFE mTLS'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSimState((prev) => ({
+                    ...prev,
+                    nodes: prev.nodes.map((n) =>
+                      n.id === ctxNode.id
+                        ? {
+                            ...n,
+                            policies: {
+                              ...n.policies,
+                              quarantineHost: !n.policies.quarantineHost,
+                            },
+                          }
+                        : n
+                    ),
+                  }));
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-cyber-panel"
+              >
+                {ctxNode.policies.quarantineHost ? 'Release Quarantine' : 'Isolate / Quarantine Host'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSimState((prev) => ({
+                    ...prev,
+                    nodes: prev.nodes.map((n) =>
+                      n.id === ctxNode.id
+                        ? {
+                            ...n,
+                            compromised: false,
+                            health: 100,
+                            status: 'online',
+                            policies: { ...n.policies, quarantineHost: false },
+                          }
+                        : n
+                    ),
+                  }));
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left text-emerald-300 hover:bg-cyber-panel"
+              >
+                Reset Node State
+              </button>
+            </div>
+          );
+        })()}
       </div>
+
+      {/* Equipment Role & Purpose Inspector Card */}
+      {(() => {
+        const inspectedNode =
+          simState.nodes.find((n) => n.id === inspectedNodeId) || simState.nodes[0];
+        if (!inspectedNode) return null;
+        const hw = getHardwareKnowledge(inspectedNode.type);
+        return (
+          <div className="rounded-xl bg-cyber-card border border-cyber-border p-3 text-xs space-y-1.5 light-subpanel">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[10px] uppercase font-bold text-info">
+                  Equipment Role &amp; Purpose
+                </span>
+                <span className="font-bold text-white">
+                  {inspectedNode.hostname} ({hw.displayName})
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono text-[10px]">
+                <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-cyan-300">
+                  {hw.osiLayer}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-amber-300">
+                  Zone: {inspectedNode.securityZone}
+                </span>
+              </div>
+            </div>
+            <p className="text-[11px] text-slate-200 leading-relaxed">
+              <strong className="text-slate-100">What It Does:</strong> {hw.whatItDoes}
+            </p>
+            <p className="text-[11px] text-slate-300 leading-relaxed">
+              <strong className="text-emerald-300">Security Purpose:</strong> {hw.securityPurpose}
+            </p>
+            <div className="text-[10px] font-mono text-slate-400">
+              Key Ports &amp; Protocols: <span className="text-amber-200">{hw.keyPortsAndProtocols}</span>
+            </div>
+          </div>
+        );
+      })()}
+      {/* Quick Device Property Editor Modal */}
+      {quickEditNodeId && (() => {
+        const target = simState.nodes.find((n) => n.id === quickEditNodeId);
+        if (!target) return null;
+        return (
+          <QuickNodePropertyModal
+            node={target}
+            onClose={() => setQuickEditNodeId(null)}
+            onApply={(patch) =>
+              setSimState((prev) => updateNodeProperties(prev, target.id, patch))
+            }
+          />
+        );
+      })()}
     </div>
   );
 };

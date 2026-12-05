@@ -1,0 +1,894 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  ChevronsLeft,
+  ChevronsRight,
+  Play,
+  RotateCcw,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  SkipForward,
+  Sliders,
+  Wrench,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { ATTACK_TOPOLOGY_PRESETS, getAttackTopologyPreset } from '@/data/attackTopologies';
+import { getHardwareKnowledge } from '@/data/hardwareCatalog';
+import {
+  createInitialTopology,
+  NetworkNode,
+  NetworkPacket,
+  NetworkSimulationState,
+  spawnPacket,
+  stepSimulation,
+  updateNodeProperties,
+} from '@/simulation/networkEngine';
+import {
+  DEFAULT_WASM_PACKET_SCRIPT,
+  DEFAULT_XDP_CONFIG,
+  evaluatePacketWithWasm,
+  XDP_ELIGIBLE_NODE_TYPES,
+} from '@/simulation/wasmPacketHook';
+import { HardwareNodeSvg } from './HardwareNodeSvg';
+import { QuickNodePropertyModal } from './QuickNodePropertyModal';
+
+interface AttackRangePanelProps {
+  attackId: string;
+  onSwitchToFreeform?: (attackId: string) => void;
+}
+
+const NODE_W = 166;
+const NODE_H = 86;
+
+function buildAttackRangeState(attackId: string, defenseEnabled: boolean): NetworkSimulationState {
+  const preset = getAttackTopologyPreset(attackId);
+  const base = createInitialTopology('enterprise-dmz');
+  const nodes: NetworkNode[] = preset.nodes.map((n) => {
+    const cloned: NetworkNode = {
+      ...n,
+      interfaces: [...n.interfaces],
+      listeningPorts: [...n.listeningPorts],
+      policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
+    };
+    if (defenseEnabled && cloned.id === preset.defense.targetNodeId) {
+      if (preset.defense.mode === 'wasm' && preset.defense.wasmScript) {
+        cloned.wasmActive = true;
+        cloned.wasmScript = preset.defense.wasmScript;
+      } else if (preset.defense.mode === 'xdp') {
+        cloned.xdpActive = true;
+        cloned.xdpConfig = preset.defense.xdpConfig || { ...DEFAULT_XDP_CONFIG };
+      } else if (preset.defense.mode === 'mtls') {
+        cloned.mtlsEnabled = true;
+      }
+    }
+    return cloned;
+  });
+
+  return {
+    ...base,
+    nodes,
+    links: preset.links.map((l) => ({ ...l })),
+    packets: [],
+    packetHistory: [],
+    siemAlerts: [],
+    natSessions: [],
+    failoverEvents: [],
+    stats: { totalSent: 0, delivered: 0, blocked: 0, alerted: 0, wasmDrops: 0, xdpDrops: 0 },
+  };
+}
+
+export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
+  attackId,
+  onSwitchToFreeform,
+}) => {
+  const navigate = useNavigate();
+  const [selectedAttackId, setSelectedAttackId] = useState(attackId);
+  const preset = useMemo(() => getAttackTopologyPreset(selectedAttackId), [selectedAttackId]);
+
+  const [defenseEnabled, setDefenseEnabled] = useState(false);
+  const [simState, setSimState] = useState<NetworkSimulationState>(() =>
+    buildAttackRangeState(selectedAttackId, false)
+  );
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(preset.defense.targetNodeId);
+  const [activeStageIdx, setActiveStageIdx] = useState<number>(0);
+  const [fullPlayQueue, setFullPlayQueue] = useState<number[]>([]);
+  const [isAnimating, setIsAnimating] = useState(false);
+
+  // Canvas Zoom & Pan
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 30, y: 40 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panStartRef = useRef({ clientX: 0, clientY: 0, panX: 0, panY: 0 });
+
+  // Right Resizable Collapsible Inspector
+  const [inspectorWidth, setInspectorWidth] = useState(360);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+
+  // Context menu & Quick property editor
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId: string } | null>(
+    null
+  );
+  const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
+  const wasmVerdictsRef = useRef<
+    Record<string, { action: 'ALLOW' | 'DROP' | 'ALERT'; reason: string }>
+  >({});
+
+  useEffect(() => {
+    setSelectedAttackId(attackId);
+  }, [attackId]);
+
+  useEffect(() => {
+    setDefenseEnabled(false);
+    setActiveStageIdx(0);
+    setFullPlayQueue([]);
+    setIsAnimating(false);
+    setContextMenu(null);
+    setQuickEditNodeId(null);
+    wasmVerdictsRef.current = {};
+    setSimState(buildAttackRangeState(selectedAttackId, false));
+    setSelectedNodeId(getAttackTopologyPreset(selectedAttackId).defense.targetNodeId);
+  }, [selectedAttackId]);
+
+  // Native non-passive wheel zoom centered on cursor
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      setZoom((prevZoom) => {
+        const nextZoom = Math.min(2, Math.max(0.4, Number((prevZoom * factor).toFixed(3))));
+        const ratio = nextZoom / prevZoom;
+        setPan((prevPan) => ({
+          x: cx - (cx - prevPan.x) * ratio,
+          y: cy - (cy - prevPan.y) * ratio,
+        }));
+        return nextZoom;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [contextMenu]);
+
+  const launchStage = (stageIdx: number) => {
+    const stg = preset.killChain[stageIdx];
+    if (!stg) return;
+    setActiveStageIdx(stageIdx);
+    setSimState((prev) => {
+      const prepared =
+        stageIdx === 2 && !defenseEnabled
+          ? {
+              ...prev,
+              nodes: prev.nodes.map((n) =>
+                n.id === stg.srcNodeId ? { ...n, compromised: true, health: 45 } : n
+              ),
+            }
+          : prev;
+      return spawnPacket(prepared, {
+        srcNodeId: stg.srcNodeId,
+        dstNodeId: stg.dstNodeId,
+        protocol: stg.protocol,
+        payload: stg.payload,
+      });
+    });
+    setIsAnimating(true);
+  };
+
+  const handleLaunchWave = () => {
+    wasmVerdictsRef.current = {};
+    setSimState(buildAttackRangeState(selectedAttackId, defenseEnabled));
+    setActiveStageIdx(0);
+    setFullPlayQueue([1, 2]);
+    setTimeout(() => launchStage(0), 30);
+  };
+
+  const handleStepNext = () => {
+    setFullPlayQueue([]);
+    const nextIdx =
+      simState.stats.totalSent === 0 ? 0 : Math.min(2, (activeStageIdx + 1) % 3);
+    launchStage(nextIdx);
+  };
+
+  const handleToggleAllDefenses = () => {
+    const next = !defenseEnabled;
+    setDefenseEnabled(next);
+    setFullPlayQueue([]);
+    setIsAnimating(false);
+    wasmVerdictsRef.current = {};
+    setSimState(buildAttackRangeState(selectedAttackId, next));
+  };
+
+  const handleReset = () => {
+    setFullPlayQueue([]);
+    setIsAnimating(false);
+    setActiveStageIdx(0);
+    wasmVerdictsRef.current = {};
+    setSimState(buildAttackRangeState(selectedAttackId, defenseEnabled));
+  };
+
+  // Evaluate Wasm DPI hooks
+  useEffect(() => {
+    if (simState.packets.length === 0) return;
+    const wasmNodes = simState.nodes.filter((n) => n.wasmActive && n.wasmScript);
+    if (wasmNodes.length === 0) return;
+    for (const pkt of simState.packets) {
+      for (const node of wasmNodes) {
+        if (!pkt.pathNodeIds.includes(node.id)) continue;
+        const key = `${pkt.id}:${node.id}`;
+        if (wasmVerdictsRef.current[key]) continue;
+        wasmVerdictsRef.current[key] = { action: 'ALLOW', reason: 'Pending Wasm' };
+        void evaluatePacketWithWasm(node.wasmScript!, pkt, node).then((res) => {
+          wasmVerdictsRef.current[key] = { action: res.action, reason: res.reason };
+        });
+      }
+    }
+  }, [simState.packets, simState.nodes]);
+
+  // 60ms animation ticker
+  useEffect(() => {
+    if (!isAnimating) return;
+    const timer = window.setInterval(() => {
+      setSimState((prev) => {
+        if (prev.packets.length === 0) return prev;
+        return stepSimulation(prev, 14, wasmVerdictsRef.current);
+      });
+    }, 60);
+    return () => window.clearInterval(timer);
+  }, [isAnimating]);
+
+  useEffect(() => {
+    if (!isAnimating || simState.packets.length > 0) return;
+    if (fullPlayQueue.length > 0) {
+      const [nextStage, ...rest] = fullPlayQueue;
+      setFullPlayQueue(rest);
+      const t = window.setTimeout(() => launchStage(nextStage), 220);
+      return () => window.clearTimeout(t);
+    }
+    setIsAnimating(false);
+  }, [isAnimating, simState.packets.length, fullPlayQueue]);
+
+  const selectedNode =
+    simState.nodes.find((n) => n.id === selectedNodeId) || simState.nodes[0] || null;
+  const selectedHw = selectedNode ? getHardwareKnowledge(selectedNode.type) : null;
+
+  const nodeCenter = (n: NetworkNode) => ({ x: n.x + NODE_W / 2, y: n.y + NODE_H / 2 });
+  const getPacketPos = (pkt: NetworkPacket) => {
+    if (pkt.pathNodeIds.length < 2) return null;
+    const totalSegs = pkt.pathNodeIds.length - 1;
+    const scaled = (pkt.progress / 100) * totalSegs;
+    const idx = Math.min(totalSegs - 1, Math.floor(scaled));
+    const localT = scaled - idx;
+    const a = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx]);
+    const b = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx + 1]);
+    if (!a || !b) return null;
+    const ca = nodeCenter(a);
+    const cb = nodeCenter(b);
+    return { x: ca.x + (cb.x - ca.x) * localT, y: ca.y + (cb.y - ca.y) * localT };
+  };
+
+  const step1Done = simState.stats.totalSent > 0;
+  const step2Done =
+    simState.nodes.some((n) => n.compromised) ||
+    simState.packetHistory.some((p) => p.verdict === 'delivered');
+  const step3Done = defenseEnabled;
+
+  return (
+    <div className="flex flex-col rounded-2xl bg-cyber-panel border border-cyber-border overflow-hidden shadow-xl">
+      {/* 1. Top Mission Header Bar */}
+      <div className="p-3.5 bg-cyber-card/85 border-b border-cyber-border flex flex-wrap items-center justify-between gap-3 light-subpanel">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('/')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyber-panel border border-cyber-border hover:border-info text-slate-200 text-xs font-semibold light-pill"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Attack Library</span>
+            </button>
+            <select
+              value={selectedAttackId}
+              onChange={(e) => setSelectedAttackId(e.target.value)}
+              className="px-2.5 py-1 rounded-lg bg-cyber-panel border border-cyber-border text-xs font-bold text-white"
+            >
+              {Object.values(ATTACK_TOPOLOGY_PRESETS).map((p) => (
+                <option key={p.attackId} value={p.attackId}>
+                  {p.title}
+                </option>
+              ))}
+            </select>
+            <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border font-mono text-[10px] text-amber-300">
+              {preset.mitreId}
+            </span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 font-mono text-[10px] font-bold text-emerald-300">
+              {preset.defense.d3fendId} · {preset.defense.d3fendName}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            onClick={handleLaunchWave}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-attacker hover:bg-attacker/90 text-white font-bold shadow-sm"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>Launch Attack Wave</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleStepNext}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyber-panel border border-info/40 text-info hover:bg-info/15 font-bold light-pill"
+          >
+            <SkipForward className="w-3.5 h-3.5" />
+            <span>Step-by-Step Kill Chain</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleAllDefenses}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              defenseEnabled
+                ? 'bg-emerald-600 border-emerald-400 text-white'
+                : 'bg-cyber-panel border-emerald-400/40 text-emerald-300 hover:bg-emerald-500/15 light-pill'
+            }`}
+          >
+            {defenseEnabled ? <ShieldCheck className="w-3.5 h-3.5" /> : <Shield className="w-3.5 h-3.5" />}
+            <span>{defenseEnabled ? 'Defenses Active' : 'Toggle All Defenses'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-panel border border-cyber-border text-slate-200 hover:border-info font-semibold light-pill"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Reset Range</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (onSwitchToFreeform) {
+                onSwitchToFreeform(selectedAttackId);
+              } else {
+                navigate(`/sandbox?mode=range&attackId=${encodeURIComponent(selectedAttackId)}`);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info hover:bg-info/90 text-white font-bold"
+          >
+            <Wrench className="w-3.5 h-3.5" />
+            <span>Switch to Freeform Builder</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Main Split Workspace: Center Topology Canvas + Right Collapsible Inspector */}
+      <div className="flex flex-col lg:flex-row min-h-[540px] relative">
+        {/* Center Interactive Topology Canvas */}
+        <div
+          ref={viewportRef}
+          onPointerDown={(e) => {
+            setContextMenu(null);
+            if (e.button === 0 || e.button === 1) {
+              setIsPanning(true);
+              panStartRef.current = {
+                clientX: e.clientX,
+                clientY: e.clientY,
+                panX: pan.x,
+                panY: pan.y,
+              };
+            }
+          }}
+          onPointerMove={(e) => {
+            if (!isPanning) return;
+            setPan({
+              x: panStartRef.current.panX + (e.clientX - panStartRef.current.clientX),
+              y: panStartRef.current.panY + (e.clientY - panStartRef.current.clientY),
+            });
+          }}
+          onPointerUp={() => setIsPanning(false)}
+          onContextMenu={(e) => e.preventDefault()}
+          className="relative flex-1 min-h-[420px] bg-cyber-canvas overflow-hidden cursor-grab active:cursor-grabbing select-none"
+        >
+          {/* Floating Zoom HUD */}
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-1 bg-cyber-card/90 border border-cyber-border rounded-xl px-2 py-1 text-[11px] font-mono shadow-lg">
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.15).toFixed(2))))}
+              className="p-1 text-slate-300 hover:text-white"
+              title="Zoom Out"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <span className="px-1 text-slate-200">{Math.round(zoom * 100)}%</span>
+            <button
+              type="button"
+              onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
+              className="p-1 text-slate-300 hover:text-white"
+              title="Zoom In"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 30, y: 40 });
+              }}
+              className="px-1.5 py-0.5 rounded bg-cyber-panel text-info font-bold"
+            >
+              Reset
+            </button>
+          </div>
+
+          {inspectorCollapsed && (
+            <button
+              type="button"
+              onClick={() => setInspectorCollapsed(false)}
+              className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyber-card/95 border border-info/50 text-info text-xs font-bold shadow-lg"
+            >
+              <ChevronsLeft className="w-3.5 h-3.5" />
+              <span>Open Mission Inspector</span>
+            </button>
+          )}
+
+          {/* World Transform Container */}
+          <div
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: '0 0',
+            }}
+            className="absolute inset-0 pointer-events-none"
+          >
+            <svg width="1200" height="700" className="overflow-visible">
+              {simState.links.map((link) => {
+                const a = simState.nodes.find((n) => n.id === link.srcNodeId);
+                const b = simState.nodes.find((n) => n.id === link.dstNodeId);
+                if (!a || !b) return null;
+                const ca = nodeCenter(a);
+                const cb = nodeCenter(b);
+                const mx = (ca.x + cb.x) / 2;
+                const my = (ca.y + cb.y) / 2;
+                const d = `M ${ca.x} ${ca.y} C ${mx} ${ca.y}, ${mx} ${cb.y}, ${cb.x} ${cb.y}`;
+                return (
+                  <g key={link.id}>
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={link.medium === 'encrypted-vpn' ? '#a855f7' : '#38bdf8'}
+                      strokeWidth="2.5"
+                      strokeDasharray={link.medium === 'encrypted-vpn' ? '6 4' : undefined}
+                      strokeOpacity="0.75"
+                    />
+                    <rect
+                      x={mx - 30}
+                      y={my - 9}
+                      width="60"
+                      height="18"
+                      rx="4"
+                      fill="#0f172a"
+                      stroke="#334155"
+                    />
+                    <text
+                      x={mx}
+                      y={my + 3}
+                      textAnchor="middle"
+                      fill="#cbd5e1"
+                      fontSize="8.5"
+                      fontFamily="monospace"
+                    >
+                      {link.srcPort}↔{link.dstPort}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {simState.packets.map((pkt) => {
+                const pos = getPacketPos(pkt);
+                if (!pos) return null;
+                const color = pkt.protocol === 'HTTPS' ? '#22c55e' : '#f43f5e';
+                return (
+                  <g key={pkt.id} transform={`translate(${pos.x}, ${pos.y})`}>
+                    <circle r="11" fill={color} fillOpacity="0.24" />
+                    <circle r="5.5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
+                    <rect x="-26" y="-23" width="52" height="14" rx="3" fill="#0f172a" stroke={color} />
+                    <text
+                      x="0"
+                      y="-13"
+                      textAnchor="middle"
+                      fill="#f8fafc"
+                      fontSize="8"
+                      fontFamily="monospace"
+                      fontWeight="bold"
+                    >
+                      {pkt.protocol}
+                    </text>
+                  </g>
+                );
+              })}
+            </svg>
+
+            {simState.nodes.map((node) => {
+              const isSelected = selectedNode?.id === node.id;
+              const blockedHere = simState.packetHistory.find(
+                (p) => p.verdict === 'blocked' && p.blockedByNodeId === node.id
+              );
+              return (
+                <div
+                  key={node.id}
+                  style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    setContextMenu(null);
+                    setSelectedNodeId(node.id);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rect = viewportRef.current?.getBoundingClientRect();
+                    const rawX = e.clientX - (rect?.left || 0);
+                    const rawY = e.clientY - (rect?.top || 0);
+                    setSelectedNodeId(node.id);
+                    setContextMenu({
+                      x: Math.max(8, Math.min(rawX, (rect?.width || 700) - 224)),
+                      y: Math.max(8, Math.min(rawY, (rect?.height || 450) - 220)),
+                      nodeId: node.id,
+                    });
+                  }}
+                  className={`pointer-events-auto absolute rounded-xl p-2 bg-cyber-card/95 border-2 flex items-center gap-2 cursor-pointer transition-all ${
+                    node.compromised
+                      ? 'border-rose-500 ring-4 ring-rose-500/35'
+                      : blockedHere
+                        ? 'border-emerald-400 ring-4 ring-emerald-500/35'
+                        : isSelected
+                          ? 'border-info shadow-lg shadow-info/25'
+                          : 'border-cyber-border hover:border-info/60'
+                  }`}
+                >
+                  <HardwareNodeSvg
+                    type={node.type}
+                    compromised={node.compromised}
+                    blockedPulse={Boolean(blockedHere)}
+                    mtlsEnabled={node.mtlsEnabled}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-bold text-white truncate">{node.hostname}</div>
+                    <div className="text-[9.5px] font-mono text-info truncate">{node.ip}</div>
+                    <div className="text-[8.5px] font-mono text-slate-400 truncate">
+                      {node.securityZone}
+                    </div>
+                  </div>
+                  {(node.xdpActive || node.wasmActive || node.mtlsEnabled) && (
+                    <span className="absolute -bottom-2.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-mono font-bold whitespace-nowrap">
+                      {node.xdpActive
+                        ? 'XDP_SHIELD'
+                        : node.mtlsEnabled
+                          ? 'SPIFFE mTLS'
+                          : 'WASM_BLOCK'}
+                    </span>
+                  )}
+                  {node.compromised && (
+                    <span className="absolute -top-2 right-1 px-1.5 py-0.2 rounded bg-rose-600 text-white text-[8px] font-mono font-bold">
+                      COMPROMISED
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Right-Click Context Menu */}
+          {contextMenu && (() => {
+            const ctxNode = simState.nodes.find((n) => n.id === contextMenu.nodeId);
+            if (!ctxNode) return null;
+            const isPerimeter = XDP_ELIGIBLE_NODE_TYPES.has(ctxNode.type);
+            return (
+              <div
+                style={{ left: contextMenu.x, top: contextMenu.y }}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="absolute z-30 w-52 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuickEditNodeId(ctxNode.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-bold text-info hover:bg-cyber-panel"
+                >
+                  Edit Device Properties...
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSimState((prev) =>
+                      updateNodeProperties(prev, ctxNode.id, {
+                        wasmActive: !ctxNode.wasmActive,
+                        wasmScript:
+                          ctxNode.wasmScript ||
+                          preset.defense.wasmScript ||
+                          DEFAULT_WASM_PACKET_SCRIPT,
+                      })
+                    );
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-purple-300 hover:bg-cyber-panel"
+                >
+                  {ctxNode.wasmActive ? 'Disable Wasm Filter' : 'Toggle Defense / Wasm Filter'}
+                </button>
+                {isPerimeter && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSimState((prev) =>
+                        updateNodeProperties(prev, ctxNode.id, {
+                          xdpActive: !ctxNode.xdpActive,
+                          xdpConfig: ctxNode.xdpConfig || { ...DEFAULT_XDP_CONFIG },
+                        })
+                      );
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-cyan-300 hover:bg-cyber-panel"
+                  >
+                    {ctxNode.xdpActive ? 'Disable eBPF / XDP' : 'Toggle eBPF / XDP Fast-Path'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSimState((prev) => ({
+                      ...prev,
+                      nodes: prev.nodes.map((n) =>
+                        n.id === ctxNode.id
+                          ? {
+                              ...n,
+                              compromised: false,
+                              health: 100,
+                              status: 'online',
+                              policies: { ...n.policies, quarantineHost: false },
+                            }
+                          : n
+                      ),
+                    }));
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left text-emerald-300 hover:bg-cyber-panel"
+                >
+                  Reset Node State
+                </button>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* Vertical Resizer Sash */}
+        {!inspectorCollapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              const startX = e.clientX;
+              const startW = inspectorWidth;
+              const onMove = (ev: PointerEvent) => {
+                setInspectorWidth(Math.min(520, Math.max(280, startW + (startX - ev.clientX))));
+              };
+              const onUp = () => {
+                window.removeEventListener('pointermove', onMove);
+                window.removeEventListener('pointerup', onUp);
+              };
+              window.addEventListener('pointermove', onMove);
+              window.addEventListener('pointerup', onUp);
+            }}
+            className="hidden lg:block w-1.5 bg-cyber-border/70 hover:bg-info/70 cursor-col-resize shrink-0"
+          />
+        )}
+
+        {/* 3. Right Collapsible Mission & Telemetry Inspector */}
+        {!inspectorCollapsed && (
+          <aside
+            style={{ width: undefined }}
+            className="w-full lg:w-[var(--inspector-w)] shrink-0 bg-cyber-panel border-t lg:border-t-0 lg:border-l border-cyber-border p-3.5 space-y-3.5 overflow-y-auto max-h-[600px] text-xs"
+            ref={(el) => {
+              if (el) el.style.setProperty('--inspector-w', `${inspectorWidth}px`);
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 pb-2 border-b border-cyber-border">
+              <span className="font-bold text-white flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-info" />
+                <span>Mission &amp; Telemetry Inspector</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setInspectorCollapsed(true)}
+                className="p-1 rounded bg-cyber-card border border-cyber-border text-slate-300 hover:text-white"
+                title="Collapse Inspector"
+              >
+                <ChevronsRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Section A: How to Run & Learn Stepper */}
+            <div className="p-3 rounded-xl bg-cyber-card border border-info/35 space-y-2 light-subpanel">
+              <div className="font-mono text-[10px] uppercase font-bold text-info">
+                How to Run &amp; Learn
+              </div>
+              <p className="text-[11px] text-slate-200 leading-snug">
+                {preset.learningGuide.objective}
+              </p>
+              <div className="space-y-1">
+                {preset.learningGuide.howToRunSteps.map((txt, idx) => {
+                  const done = idx === 0 ? step1Done : idx === 1 ? step2Done : step3Done;
+                  return (
+                    <div
+                      key={idx}
+                      className={`flex items-start gap-2 p-1.5 rounded-lg border text-[10.5px] ${
+                        done
+                          ? 'bg-emerald-500/10 border-emerald-400/40 text-emerald-200'
+                          : 'bg-cyber-panel border-cyber-border text-slate-300'
+                      }`}
+                    >
+                      <CheckCircle2
+                        className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                          done ? 'text-emerald-400' : 'text-slate-500'
+                        }`}
+                      />
+                      <span>{txt}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="grid grid-cols-3 gap-1 pt-1">
+                {preset.killChain.map((stg, idx) => (
+                  <button
+                    key={stg.stage}
+                    type="button"
+                    onClick={() => {
+                      setFullPlayQueue([]);
+                      launchStage(idx);
+                    }}
+                    className={`px-2 py-1 rounded-lg border font-mono text-[10px] font-bold ${
+                      activeStageIdx === idx
+                        ? 'bg-info text-white border-info'
+                        : 'bg-cyber-panel border-cyber-border text-slate-300 hover:border-info'
+                    }`}
+                  >
+                    {stg.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Section B: Selected Equipment Purpose & Properties */}
+            {selectedNode && selectedHw && (
+              <div className="p-3 rounded-xl bg-cyber-card border border-cyber-border space-y-1.5 light-subpanel">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase font-bold text-amber-300">
+                    Selected Node: {selectedNode.hostname}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQuickEditNodeId(selectedNode.id)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info/20 border border-info/40 text-info text-[10px] font-bold"
+                  >
+                    <Sliders className="w-3 h-3" />
+                    <span>Edit</span>
+                  </button>
+                </div>
+                <div className="text-[10.5px] font-mono text-cyan-300">
+                  {selectedHw.osiLayer} • {selectedNode.ip} • {selectedNode.securityZone}
+                </div>
+                <p className="text-[11px] text-slate-200 leading-snug">{selectedHw.whatItDoes}</p>
+                <p className="text-[10.5px] text-emerald-300 leading-snug">
+                  <strong>Purpose:</strong> {selectedHw.securityPurpose}
+                </p>
+              </div>
+            )}
+
+            {/* Section C: 1-Click Mitigation Control */}
+            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/40 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[10px] font-bold text-emerald-300">
+                  1-Click Mitigation ({preset.defense.d3fendId})
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleAllDefenses}
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                    defenseEnabled
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-cyber-panel border border-emerald-400/50 text-emerald-300'
+                  }`}
+                >
+                  {defenseEnabled ? 'Armed' : 'Arm Defense'}
+                </button>
+              </div>
+              <p className="text-[10.5px] text-emerald-100 leading-snug">
+                {preset.learningGuide.remediationTakeaway}
+              </p>
+            </div>
+
+            {/* Section D: Live Hop-by-Hop Packet Trace */}
+            <div className="p-3 rounded-xl bg-cyber-card border border-cyber-border space-y-2 light-subpanel">
+              <div className="font-mono text-[10px] uppercase font-bold text-slate-300">
+                Live Hop-by-Hop Packet Trace ({simState.packetHistory.length})
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto font-mono text-[10px]">
+                {simState.packetHistory.length === 0 ? (
+                  <div className="text-slate-400">
+                    Click &quot;Launch Attack Wave&quot; or &quot;Step-by-Step Kill Chain&quot; to inspect live packets.
+                  </div>
+                ) : (
+                  simState.packetHistory.slice(0, 8).map((pkt) => (
+                    <div
+                      key={pkt.id}
+                      className="p-2 rounded bg-cyber-panel border border-cyber-border space-y-0.5"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-white">
+                          #{pkt.seq} {pkt.protocol}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded font-bold ${
+                            pkt.verdict === 'blocked'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {pkt.verdict === 'blocked'
+                            ? pkt.xdpDropped
+                              ? 'XDP_DROP'
+                              : pkt.failureCode === 'MTLS_HANDSHAKE_FAILED'
+                                ? 'mTLS_DENY'
+                                : 'WASM_BLOCK'
+                            : 'DELIVERED'}
+                        </span>
+                      </div>
+                      <div className="text-slate-400">
+                        TTL:{pkt.ttl ?? 64}
+                        {pkt.natSrcIp ? ` • NAT:${pkt.natSrcIp}` : ''}
+                        {pkt.blockReason ? ` • ${pkt.blockReason}` : ''}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Quick Device Property Editor Modal */}
+      {quickEditNodeId && (() => {
+        const target = simState.nodes.find((n) => n.id === quickEditNodeId);
+        if (!target) return null;
+        return (
+          <QuickNodePropertyModal
+            node={target}
+            onClose={() => setQuickEditNodeId(null)}
+            onApply={(patch) =>
+              setSimState((prev) => updateNodeProperties(prev, target.id, patch))
+            }
+          />
+        );
+      })()}
+    </div>
+  );
+};

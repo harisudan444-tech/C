@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Globe,
   Terminal,
@@ -10,30 +10,45 @@ import {
   Lock,
   Bot,
   Cpu,
+  Swords,
 } from 'lucide-react';
 import { CorpPortalView } from '@/components/sandbox/CorpPortalView';
 import { SecurityTerminalView } from '@/components/sandbox/SecurityTerminalView';
 import { NetworkSimulatorWorkbench } from '@/components/sandbox/NetworkSimulatorWorkbench';
+import { AttackRangePanel } from '@/components/sandbox/AttackRangePanel';
 import { WasmSandboxRunner } from '@/components/sandbox/WasmSandboxRunner';
 import { AICopilotDrawer } from '@/components/AICopilotDrawer';
 import { ATTACK_TOPOLOGY_PRESETS } from '@/data/attackTopologies';
 
-type SandboxMode = 'corpportal' | 'terminal' | 'range' | 'wasm';
+type SandboxMode = 'corpportal' | 'terminal' | 'range' | 'attack-range' | 'wasm';
 
 export const Sandbox: React.FC = () => {
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const customParam = searchParams.get('custom');
   const modeParam = searchParams.get('mode');
   const attackIdParam = searchParams.get('attackId');
   const hasValidAttackId = Boolean(attackIdParam && ATTACK_TOPOLOGY_PRESETS[attackIdParam]);
   const resolvedInitialMode: SandboxMode =
-    modeParam === 'range' || hasValidAttackId ? 'range' : customParam ? 'wasm' : 'corpportal';
+    modeParam === 'attack-range'
+      ? 'attack-range'
+      : modeParam === 'range'
+        ? 'range'
+        : hasValidAttackId
+          ? 'attack-range'
+          : customParam
+            ? 'wasm'
+            : 'corpportal';
   const [activeMode, setActiveMode] = useState<SandboxMode>(resolvedInitialMode);
   const [copilotOpen, setCopilotOpen] = useState(false);
 
   useEffect(() => {
-    if (modeParam === 'range' || hasValidAttackId) {
+    if (modeParam === 'attack-range') {
+      setActiveMode('attack-range');
+    } else if (modeParam === 'range') {
       setActiveMode('range');
+    } else if (hasValidAttackId) {
+      setActiveMode('attack-range');
     } else if (customParam) {
       setActiveMode('wasm');
     }
@@ -126,6 +141,18 @@ export const Sandbox: React.FC = () => {
         </button>
 
         <button
+          onClick={() => setActiveMode('attack-range')}
+          className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
+            activeMode === 'attack-range'
+              ? 'bg-attacker text-white shadow-md light-pill-active'
+              : 'text-slate-400 hover:text-white hover:bg-cyber-card light-pill'
+          }`}
+        >
+          <Swords className="w-4 h-4" />
+          <span>4. Attack Range Theater</span>
+        </button>
+
+        <button
           onClick={() => setActiveMode('wasm')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
             activeMode === 'wasm'
@@ -134,7 +161,7 @@ export const Sandbox: React.FC = () => {
           }`}
         >
           <Cpu className="w-4 h-4" />
-          <span>4. QuickJS Wasm Exploit &amp; Patch VM</span>
+          <span>5. QuickJS Wasm Exploit &amp; Patch VM</span>
         </button>
       </div>
 
@@ -144,6 +171,14 @@ export const Sandbox: React.FC = () => {
         {activeMode === 'terminal' && <SecurityTerminalView />}
         {activeMode === 'range' && (
           <NetworkSimulatorWorkbench customScenarioId={customParam} attackId={attackIdParam} />
+        )}
+        {activeMode === 'attack-range' && (
+          <AttackRangePanel
+            attackId={attackIdParam && ATTACK_TOPOLOGY_PRESETS[attackIdParam] ? attackIdParam : 'sqli'}
+            onSwitchToFreeform={(id) =>
+              navigate(`/sandbox?mode=range&attackId=${encodeURIComponent(id)}`)
+            }
+          />
         )}
         {activeMode === 'wasm' && <WasmSandboxRunner />}
       </div>

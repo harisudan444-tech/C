@@ -45,6 +45,7 @@ import {
   Square,
   Minimize2,
   LayoutGrid,
+  Info,
 } from 'lucide-react';
 import {
   AclProtocol,
@@ -120,8 +121,10 @@ import {
 } from '@/simulation/detectionRuleCompiler';
 import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 import { ATTACK_TOPOLOGY_PRESETS } from '@/data/attackTopologies';
+import { getHardwareKnowledge } from '@/data/hardwareCatalog';
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 import { GuideHighlightTarget, TopologyGuideDrawer } from './TopologyGuideDrawer';
+import { QuickNodePropertyModal } from './QuickNodePropertyModal';
 
 interface NetworkSimulatorWorkbenchProps {
   customScenarioId?: string | null;
@@ -307,6 +310,8 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   const [showLinkTelemetry, setShowLinkTelemetry] = useState(false);
   const [showBlastRadius, setShowBlastRadius] = useState(false);
   const [showCtemOverlay, setShowCtemOverlay] = useState(false);
+  const [paletteInfoType, setPaletteInfoType] = useState<HardwareType | null>(null);
+  const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
   const [showRuleImporter, setShowRuleImporter] = useState(false);
   const [ruleKind, setRuleKind] = useState<'yara' | 'sigma'>('yara');
   const [ruleSource, setRuleSource] = useState(DETECTION_RULE_TEMPLATES[0].source);
@@ -2068,31 +2073,68 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                     {cat}
                   </div>
                   <div className="space-y-1.5">
-                    {EQUIPMENT_CATALOG.filter((item) => item.category === cat).map((item) => (
-                      <div
-                        key={item.type}
-                        onPointerDown={(e) => {
-                          if (e.button !== 0) return;
-                          e.preventDefault();
-                          setPaletteDrag({
-                            type: item.type,
-                            name: item.name,
-                            startX: e.clientX,
-                            startY: e.clientY,
-                            clientX: e.clientX,
-                            clientY: e.clientY,
-                            active: false,
-                          });
-                        }}
-                        className="p-2 rounded-lg bg-cyber-card border border-cyber-border hover:border-info cursor-grab active:cursor-grabbing flex items-center gap-2.5 transition-all light-subpanel"
-                      >
-                        <HardwareNodeSvg type={item.type} />
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">{item.name}</div>
-                          <div className="text-[10px] font-mono text-slate-400 truncate">{item.model}</div>
+                    {EQUIPMENT_CATALOG.filter((item) => item.category === cat).map((item) => {
+                      const hw = getHardwareKnowledge(item.type);
+                      const showInfo = paletteInfoType === item.type;
+                      return (
+                        <div key={item.type} className="space-y-1">
+                          <div
+                            onPointerDown={(e) => {
+                              if (e.button !== 0) return;
+                              e.preventDefault();
+                              setPaletteDrag({
+                                type: item.type,
+                                name: item.name,
+                                startX: e.clientX,
+                                startY: e.clientY,
+                                clientX: e.clientX,
+                                clientY: e.clientY,
+                                active: false,
+                              });
+                            }}
+                            className="p-2 rounded-lg bg-cyber-card border border-cyber-border hover:border-info cursor-grab active:cursor-grabbing flex items-center gap-2 transition-all light-subpanel"
+                          >
+                            <HardwareNodeSvg type={item.type} />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white truncate">{item.name}</div>
+                              <div className="text-[9.5px] text-slate-400 truncate">
+                                {hw.oneLineSubtitle}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={`Info about ${item.name}`}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPaletteInfoType((cur) => (cur === item.type ? null : item.type));
+                              }}
+                              className={`p-1 rounded hover:bg-info/20 shrink-0 ${
+                                showInfo ? 'text-info' : 'text-slate-400 hover:text-info'
+                              }`}
+                            >
+                              <Info className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          {showInfo && (
+                            <div className="p-2.5 rounded-lg bg-cyber-panel border border-info/40 text-[10.5px] space-y-1 shadow-md">
+                              <div className="font-mono font-bold text-info">
+                                {hw.osiLayer} • {item.model}
+                              </div>
+                              <div className="text-slate-200 leading-snug">
+                                <strong>What It Does:</strong> {hw.whatItDoes}
+                              </div>
+                              <div className="text-emerald-300 leading-snug">
+                                <strong>Security Purpose:</strong> {hw.securityPurpose}
+                              </div>
+                              <div className="font-mono text-[9.5px] text-amber-300">
+                                {hw.keyPortsAndProtocols}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               ))}
@@ -2704,10 +2746,14 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                       e.preventDefault();
                       e.stopPropagation();
                       const rect = canvasViewportRef.current?.getBoundingClientRect();
+                      const rawX = e.clientX - (rect?.left || 0);
+                      const rawY = e.clientY - (rect?.top || 0);
+                      const clampedX = Math.max(8, Math.min(rawX, (rect?.width || 800) - 230));
+                      const clampedY = Math.max(8, Math.min(rawY, (rect?.height || 500) - 270));
                       setSelectedNodeId(node.id);
                       setContextMenu({
-                        x: e.clientX - (rect?.left || 0),
-                        y: e.clientY - (rect?.top || 0),
+                        x: clampedX,
+                        y: clampedY,
                         kind: 'node',
                         targetId: node.id,
                       });
@@ -2929,46 +2975,161 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
               <div
                 style={{ left: contextMenu.x, top: contextMenu.y }}
                 onPointerDown={(e) => e.stopPropagation()}
-                className="absolute z-30 w-44 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
+                className="absolute z-30 w-56 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
               >
                 {contextMenu.kind === 'node' ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const n = simState.nodes.find((x) => x.id === contextMenu.targetId);
-                        if (n) {
-                          setEditingNodeId(n.id);
-                          setEditingHostname(n.hostname);
-                        }
-                        setContextMenu(null);
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
-                    >
-                      Rename Device
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDuplicateNode(contextMenu.targetId)}
-                      className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
-                    >
-                      Duplicate Node
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleQuarantine(contextMenu.targetId)}
-                      className="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-cyber-panel"
-                    >
-                      Toggle Quarantine
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteNode(contextMenu.targetId)}
-                      className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-cyber-panel"
-                    >
-                      Delete Node
-                    </button>
-                  </>
+                  (() => {
+                    const ctxNode = simState.nodes.find((x) => x.id === contextMenu.targetId);
+                    const isPerimeter =
+                      ctxNode && XDP_ELIGIBLE_NODE_TYPES.has(ctxNode.type);
+                    const isInternalWorkload =
+                      ctxNode &&
+                      (ctxNode.type === 'web-server' ||
+                        ctxNode.type === 'database' ||
+                        ctxNode.type === 'iam-idp' ||
+                        ctxNode.type === 'llm-gateway');
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuickEditNodeId(contextMenu.targetId);
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left font-bold text-info hover:bg-cyber-panel"
+                        >
+                          Edit Device Properties...
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (ctxNode) {
+                              pushUndo(simState);
+                              setSimState((prev) =>
+                                updateNodeProperties(prev, ctxNode.id, {
+                                  wasmActive: !ctxNode.wasmActive,
+                                  wasmScript: ctxNode.wasmScript || DEFAULT_WASM_PACKET_SCRIPT,
+                                })
+                              );
+                            }
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-purple-300 hover:bg-cyber-panel"
+                        >
+                          {ctxNode?.wasmActive
+                            ? 'Disable Defense / Wasm Filter'
+                            : 'Enable Defense / Wasm Filter'}
+                        </button>
+                        {isPerimeter && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (ctxNode) {
+                                pushUndo(simState);
+                                setSimState((prev) =>
+                                  updateNodeProperties(prev, ctxNode.id, {
+                                    xdpActive: !ctxNode.xdpActive,
+                                    xdpConfig: ctxNode.xdpConfig || { ...DEFAULT_XDP_CONFIG },
+                                  })
+                                );
+                              }
+                              setContextMenu(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-cyan-300 hover:bg-cyber-panel"
+                          >
+                            {ctxNode?.xdpActive
+                              ? 'Disable eBPF / XDP Fast-Path'
+                              : 'Enable eBPF / XDP Fast-Path'}
+                          </button>
+                        )}
+                        {isInternalWorkload && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (ctxNode) {
+                                pushUndo(simState);
+                                setSimState((prev) =>
+                                  updateNodeProperties(prev, ctxNode.id, {
+                                    mtlsEnabled: !ctxNode.mtlsEnabled,
+                                    spiffeId:
+                                      ctxNode.spiffeId ||
+                                      `spiffe://cybersim.local/ns/prod/sa/${ctxNode.type}`,
+                                  })
+                                );
+                              }
+                              setContextMenu(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-emerald-300 hover:bg-cyber-panel"
+                          >
+                            {ctxNode?.mtlsEnabled ? 'Disable SPIFFE mTLS' : 'Enable SPIFFE mTLS'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleToggleQuarantine(contextMenu.targetId)}
+                          className="w-full px-3 py-1.5 text-left text-amber-300 hover:bg-cyber-panel"
+                        >
+                          {ctxNode?.policies.quarantineHost
+                            ? 'Release Quarantine'
+                            : 'Isolate / Quarantine Host'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (ctxNode) {
+                              pushUndo(simState);
+                              setSimState((prev) => ({
+                                ...prev,
+                                nodes: prev.nodes.map((n) =>
+                                  n.id === ctxNode.id
+                                    ? {
+                                        ...n,
+                                        compromised: false,
+                                        health: 100,
+                                        status: 'online',
+                                        policies: { ...n.policies, quarantineHost: false },
+                                      }
+                                    : n
+                                ),
+                              }));
+                            }
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-emerald-300 hover:bg-cyber-panel"
+                        >
+                          Reset Node State
+                        </button>
+                        <div className="my-1 border-t border-cyber-border/60" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (ctxNode) {
+                              setEditingNodeId(ctxNode.id);
+                              setEditingHostname(ctxNode.hostname);
+                            }
+                            setContextMenu(null);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
+                        >
+                          Rename Device
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateNode(contextMenu.targetId)}
+                          className="w-full px-3 py-1.5 text-left text-slate-200 hover:bg-cyber-panel"
+                        >
+                          Duplicate Node
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteNode(contextMenu.targetId)}
+                          className="w-full px-3 py-1.5 text-left text-rose-400 hover:bg-cyber-panel"
+                        >
+                          Delete Node
+                        </button>
+                      </>
+                    );
+                  })()
                 ) : (
                   <>
                     <button
@@ -3419,6 +3580,28 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
               {/* Left: Identity, Addressing, Hardware/OS Specs */}
               <div className="lg:col-span-6 space-y-3">
+                {(() => {
+                  const hw = getHardwareKnowledge(selectedNode.type);
+                  return (
+                    <div className="p-2.5 rounded-lg bg-cyber-card border border-info/40 space-y-1 light-subpanel">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] uppercase font-bold text-info">
+                          Equipment Role &amp; Purpose — {hw.displayName}
+                        </span>
+                        <span className="font-mono text-[10px] text-cyan-300">{hw.osiLayer}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-200 leading-snug">
+                        <strong>What It Does:</strong> {hw.whatItDoes}
+                      </div>
+                      <div className="text-[11px] text-emerald-300 leading-snug">
+                        <strong>Security Purpose:</strong> {hw.securityPurpose}
+                      </div>
+                      <div className="font-mono text-[10px] text-amber-300">
+                        {hw.keyPortsAndProtocols}
+                      </div>
+                    </div>
+                  );
+                })()}
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-white">Identity, Addressing &amp; Hardware Specs</span>
                   <div className="flex items-center gap-3">
@@ -4630,6 +4813,22 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
           + {paletteDrag.name}
         </div>
       )}
+
+      {/* Quick Device Property Editor Modal */}
+      {quickEditNodeId && (() => {
+        const target = simState.nodes.find((n) => n.id === quickEditNodeId);
+        if (!target) return null;
+        return (
+          <QuickNodePropertyModal
+            node={target}
+            onClose={() => setQuickEditNodeId(null)}
+            onApply={(patch) => {
+              pushUndo(simState);
+              setSimState((prev) => updateNodeProperties(prev, target.id, patch));
+            }}
+          />
+        );
+      })()}
 
       {/* Chain-of-Custody SHA-256 Forensic Toast */}
       {lastForensicCustody && (

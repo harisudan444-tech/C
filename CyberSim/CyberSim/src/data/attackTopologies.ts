@@ -29,6 +29,13 @@ export interface AttackDefenseSpec {
   summary: string;
 }
 
+export interface AttackLearningGuide {
+  objective: string;
+  howToRunSteps: [string, string, string];
+  whatToObserve: string[];
+  remediationTakeaway: string;
+}
+
 export interface AttackTopologyPreset {
   attackId: string;
   title: string;
@@ -38,6 +45,7 @@ export interface AttackTopologyPreset {
   links: NetworkLink[];
   killChain: [AttackKillChainStage, AttackKillChainStage, AttackKillChainStage];
   defense: AttackDefenseSpec;
+  learningGuide: AttackLearningGuide;
 }
 
 function makeWebDmzNodes(webHost = 'app-prod-01', wafHost = 'waf-proxy-01'): {
@@ -323,6 +331,20 @@ function buildWebBlueprint(
       d3fendName,
       summary: defenseSummary,
     },
+    learningGuide: {
+      objective: `Observe how ${title} (${mitreId}) traverses an unconfigured WAF (waf-proxy-01) to compromise app-prod-01 and pivot to pg-vault-01.`,
+      howToRunSteps: [
+        "Step 1: Click 'Simulate Full Attack Path' (or step through '1. Recon' → '2. Exploit') to watch the WAN probe cross edge-rtr-01.",
+        "Step 2: Inspect the red 'COMPROMISED' ring on app-prod-01 and the TTL/NAT delivery banner as the east-west pivot reaches pg-vault-01.",
+        `Step 3: Click 'Toggle Defense Mitigation' ON to arm QuickJS Wasm DPI (${d3fendId}) on waf-proxy-01, then re-run to watch it block in real time.`,
+      ],
+      whatToObserve: [
+        'TTL decrements at edge-rtr-01 (64 → 63) and NAT source IP rewrite (203.0.113.50 → 10.0.0.1)',
+        `Protocol transition from benign HTTPS recon to ${exploitProtocol} exploit & east-west SQLI pivot`,
+        `MITRE ATT&CK ${mitreId} countered by MITRE D3FEND ${d3fendId} (${d3fendName})`,
+      ],
+      remediationTakeaway: defenseSummary,
+    },
   };
 }
 
@@ -393,6 +415,22 @@ function buildNetworkBlueprint(
       d3fendName,
       summary: defenseSummary,
     },
+    learningGuide: {
+      objective: `Trace how ${title} (${mitreId}) traverses ngfw-01 toward internal LAN services and attempts an identity pivot to iam-idp-01.`,
+      howToRunSteps: [
+        "Step 1: Click 'Simulate Full Attack Path' or '1. Recon' to trace the initial perimeter probe across ngfw-01.",
+        `Step 2: Watch Stage 2 (${exploitProtocol}) compromise internal-app-01 and trigger the Stage 3 lateral beacon toward iam-idp-01.`,
+        `Step 3: Toggle 'Defense Mitigation' ON to activate ${mode === 'xdp' ? 'Stage 1 eBPF/XDP fast-path' : 'QuickJS Wasm DPI'} (${d3fendId}) on ngfw-01 and re-run.`,
+      ],
+      whatToObserve: [
+        'Perimeter NAT translation at ngfw-01 (10.0.1.1) and hop-by-hop TTL decrement',
+        mode === 'xdp'
+          ? 'Pre-handshake XDP_DROPPED verdict dropping volumetric SYN_FLOOD bursts in <0.05ms'
+          : `L7 Wasm DPI inspection dropping ${exploitProtocol} frames at the perimeter`,
+        `MITRE ATT&CK ${mitreId} countered by MITRE D3FEND ${d3fendId} (${d3fendName})`,
+      ],
+      remediationTakeaway: defenseSummary,
+    },
   };
 }
 
@@ -460,6 +498,22 @@ function buildVaultBlueprint(
       d3fendId,
       d3fendName,
       summary: defenseSummary,
+    },
+    learningGuide: {
+      objective: `Examine how ${title} (${mitreId}) compromises a DMZ workload (llm-gw-01) and pivots east-west toward the Restricted Vault (pg-vault-01).`,
+      howToRunSteps: [
+        "Step 1: Click 'Simulate Full Attack Path' to watch the external probe pass ngfw-01 and api-gw-01.",
+        "Step 2: Observe the red 'COMPROMISED' badge on llm-gw-01 and the Stage 3 east-west C2_BEACON toward pg-vault-01.",
+        `Step 3: Toggle 'Defense Mitigation' ON to enforce ${mode === 'mtls' ? 'SPIFFE / mTLS Zero-Trust' : 'Wasm DPI'} (${d3fendId}) on ${mode === 'mtls' ? 'pg-vault-01' : 'ngfw-01'} and re-run.`,
+      ],
+      whatToObserve: [
+        'Multi-hop traversal from External WAN → DMZ → Restricted Vault',
+        mode === 'mtls'
+          ? 'Zero-Trust MTLS_HANDSHAKE_FAILED rejection when a compromised DMZ host attempts to pivot into pg-vault-01'
+          : `Perimeter Wasm DPI dropping ${stage2Protocol} payloads before DMZ compromise`,
+        `MITRE ATT&CK ${mitreId} countered by MITRE D3FEND ${d3fendId} (${d3fendName})`,
+      ],
+      remediationTakeaway: defenseSummary,
     },
   };
 }

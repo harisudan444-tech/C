@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { EQUIPMENT_CATALOG, HardwareType } from '@/simulation/networkEngine';
+import { getHardwareKnowledge } from '@/data/hardwareCatalog';
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 
 export type GuideHighlightTarget =
@@ -226,14 +227,19 @@ export const TopologyGuideDrawer: React.FC<TopologyGuideDrawerProps> = ({
                       </button>
                     </div>
 
-                    <p className="text-[11px] text-slate-300 leading-relaxed">{dev.description}</p>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      {getHardwareKnowledge(dev.type).whatItDoes}
+                    </p>
+                    <p className="text-[11px] text-emerald-300/90 leading-relaxed">
+                      <strong>Security Purpose:</strong> {getHardwareKnowledge(dev.type).securityPurpose}
+                    </p>
 
                     <div className="flex flex-wrap gap-1.5 text-[10px] font-mono">
                       <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-info">
                         Zone: {dev.recommendedZone}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-amber-300">
-                        Ports: {dev.interfaces.join(', ')}
+                        {getHardwareKnowledge(dev.type).keyPortsAndProtocols}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-rose-300">
                         Threats: {dev.commonVectors.join(' • ')}

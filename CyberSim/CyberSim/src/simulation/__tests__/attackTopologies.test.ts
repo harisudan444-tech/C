@@ -39,6 +39,16 @@ describe('Library-Wide Attack-Path Digital Twin Blueprints', () => {
       if (preset.defense.mode === 'wasm') {
         expect(preset.defense.wasmScript).toContain('function inspectPacket');
       }
+
+      // Verify learningGuide completeness
+      expect(preset.learningGuide).toBeDefined();
+      expect(preset.learningGuide.objective.trim().length).toBeGreaterThan(10);
+      expect(preset.learningGuide.howToRunSteps.length).toBe(3);
+      for (const step of preset.learningGuide.howToRunSteps) {
+        expect(step.trim().length).toBeGreaterThan(10);
+      }
+      expect(preset.learningGuide.whatToObserve.length).toBeGreaterThanOrEqual(2);
+      expect(preset.learningGuide.remediationTakeaway.trim().length).toBeGreaterThan(10);
     }
   });
 

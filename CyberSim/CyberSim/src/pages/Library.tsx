@@ -438,22 +438,20 @@ export const Library: React.FC = () => {
             <button
               type="button"
               onClick={() => handleSetSimMode('inline')}
-              className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors ${
-                simMode === 'inline'
-                  ? 'bg-info text-white shadow-sm'
-                  : 'text-slate-300 hover:text-white'
-              }`}
+              className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors ${simMode === 'inline'
+                ? 'bg-info text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+                }`}
             >
               Inline Topology Preview
             </button>
             <button
               type="button"
               onClick={() => handleSetSimMode('sandbox')}
-              className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors ${
-                simMode === 'sandbox'
-                  ? 'bg-amber-600 text-white shadow-sm'
-                  : 'text-slate-300 hover:text-white'
-              }`}
+              className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors ${simMode === 'sandbox'
+                ? 'bg-amber-600 text-white shadow-sm'
+                : 'text-slate-300 hover:text-white'
+                }`}
             >
               Direct Full-Range Launch
             </button>
@@ -471,11 +469,10 @@ export const Library: React.FC = () => {
               <button
                 key={cat.id}
                 onClick={() => setSelectedCategory(cat.id)}
-                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border ${
-                  isSelected
-                    ? `${theme.active} light-pill-active`
-                    : 'bg-cyber-panel border-cyber-border text-slate-300 hover:text-white hover:border-cyan-400/40 light-pill'
-                }`}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all border ${isSelected
+                  ? `${theme.active} light-pill-active`
+                  : 'bg-cyber-panel border-cyber-border text-slate-300 hover:text-white hover:border-cyan-400/40 light-pill'
+                  }`}
               >
                 <Icon className="w-3.5 h-3.5" />
                 <span>{cat.label}</span>
@@ -492,11 +489,10 @@ export const Library: React.FC = () => {
               <button
                 key={d.id}
                 onClick={() => setSelectedDifficulty(d.id)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                  selectedDifficulty === d.id
-                    ? `${d.color} bg-cyber-card font-bold shadow-sm light-pill-active`
-                    : 'border-cyber-border text-slate-400 hover:text-white light-pill'
-                }`}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${selectedDifficulty === d.id
+                  ? `${d.color} bg-cyber-card font-bold shadow-sm light-pill-active`
+                  : 'border-cyber-border text-slate-400 hover:text-white light-pill'
+                  }`}
               >
                 {d.label}
               </button>
@@ -509,11 +505,10 @@ export const Library: React.FC = () => {
               <button
                 key={o.id}
                 onClick={() => setSelectedOwasp(o.id)}
-                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                  selectedOwasp === o.id
-                    ? 'bg-info/15 text-info border-info/40 font-bold light-pill-active'
-                    : 'border-cyber-border text-slate-400 hover:text-white light-pill'
-                }`}
+                className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${selectedOwasp === o.id
+                  ? 'bg-info/15 text-info border-info/40 font-bold light-pill-active'
+                  : 'border-cyber-border text-slate-400 hover:text-white light-pill'
+                  }`}
               >
                 {o.label}
               </button>
@@ -536,13 +531,16 @@ export const Library: React.FC = () => {
                     MITRE {selectedAttack.tags.mitre}
                   </span>
                 )}
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/40 text-emerald-300">
+                  How to Run &amp; Learn Guide Included
+                </span>
               </div>
               <h2 className="text-lg font-bold text-white">{selectedAttack.title}</h2>
               <p className="text-xs text-slate-300 max-w-3xl">{selectedAttack.summary}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Link
-                to={`/sandbox?attackId=${encodeURIComponent(selectedAttack.id)}`}
+                to={`/sandbox?mode=attack-range&attackId=${encodeURIComponent(selectedAttack.id)}`}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold"
               >
                 <Network className="w-3.5 h-3.5" />
@@ -594,13 +592,12 @@ export const Library: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <span
                         data-difficulty={sc.difficulty}
-                        className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
-                          sc.difficulty === 'beginner'
-                            ? 'text-defender border-defender/30 bg-defender/10'
-                            : sc.difficulty === 'intermediate'
+                        className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${sc.difficulty === 'beginner'
+                          ? 'text-defender border-defender/30 bg-defender/10'
+                          : sc.difficulty === 'intermediate'
                             ? 'text-suspicious border-suspicious/30 bg-suspicious/10'
                             : 'text-attacker border-attacker/30 bg-attacker/10'
-                        }`}
+                          }`}
                       >
                         {sc.difficulty}
                       </span>
@@ -660,7 +657,7 @@ export const Library: React.FC = () => {
                       type="button"
                       onClick={() => {
                         if (simMode === 'sandbox') {
-                          navigate(`/sandbox?attackId=${encodeURIComponent(sc.id)}`);
+                          navigate(`/sandbox?mode=attack-range&attackId=${encodeURIComponent(sc.id)}`);
                         } else {
                           setSelectedAttack(sc);
                           window.scrollTo({ top: 0, behavior: 'smooth' });
