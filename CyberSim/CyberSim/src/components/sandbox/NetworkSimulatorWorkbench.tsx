@@ -36,6 +36,7 @@ import {
   Trophy,
   Share2,
   CheckCircle2,
+  Check,
   X,
   Swords,
   BarChart3,
@@ -129,6 +130,7 @@ import { QuickNodePropertyModal } from './QuickNodePropertyModal';
 interface NetworkSimulatorWorkbenchProps {
   customScenarioId?: string | null;
   attackId?: string | null;
+  onFullscreenChange?: (isFullscreen: boolean) => void;
 }
 
 const NODE_WIDTH = 180;
@@ -219,6 +221,7 @@ const SECURITY_ZONES: SecurityZone[] = [
 export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps> = ({
   customScenarioId = null,
   attackId = null,
+  onFullscreenChange,
 }) => {
   const [simState, setSimState] = useState<NetworkSimulationState>(() =>
     createInitialTopology('enterprise-dmz')
@@ -386,6 +389,14 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
   const [isBottomCollapsed, setIsBottomCollapsed] = useState(initialLayout.isBottomCollapsed);
   const [isDrawerMaximized, setIsDrawerMaximized] = useState(initialLayout.isDrawerMaximized);
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    onFullscreenChange?.(isFullscreen);
+  }, [isFullscreen, onFullscreenChange]);
+  const [selectedLayoutPreset, setSelectedLayoutPreset] = useState<
+    'default' | 'focus-canvas' | 'focus-inspector'
+  >('default');
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
   const workbenchBodyRef = useRef<HTMLDivElement | null>(null);
   const resizerRafRef = useRef<number | null>(null);
 
@@ -941,17 +952,21 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
       setIsLeftCollapsed(true);
       setIsBottomCollapsed(true);
       setIsDrawerMaximized(false);
+      setSelectedLayoutPreset('focus-canvas');
     } else if (preset === 'focus-inspector') {
       setIsLeftCollapsed(true);
       setIsBottomCollapsed(false);
       setIsDrawerMaximized(true);
+      setSelectedLayoutPreset('focus-inspector');
     } else {
       setLeftWidth(DEFAULT_LAYOUT.leftWidth);
       setBottomHeight(DEFAULT_LAYOUT.bottomHeight);
       setIsLeftCollapsed(false);
       setIsBottomCollapsed(false);
       setIsDrawerMaximized(false);
+      setSelectedLayoutPreset('default');
     }
+    setLayoutMenuOpen(false);
   };
 
   const snapVal = useCallback(
@@ -1418,9 +1433,10 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
 
   return (
     <div
+      style={isFullscreen ? { backgroundColor: 'var(--bg-canvas, #070b14)' } : undefined}
       className={
         isFullscreen
-          ? 'fixed inset-0 z-50 bg-cyber-canvas p-3 flex flex-col gap-2.5 overflow-hidden'
+          ? 'fixed inset-0 z-50 w-screen h-screen bg-cyber-canvas p-3 flex flex-col gap-2.5 overflow-hidden'
           : 'space-y-4'
       }
     >
@@ -1435,7 +1451,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
 
       {/* Top Toolbar */}
       <div
-        className={`p-3 rounded-xl bg-cyber-panel border flex flex-wrap items-center justify-between gap-2.5 transition-all ${
+        className={`relative z-30 shrink-0 p-3 rounded-xl bg-cyber-panel border flex flex-wrap items-center justify-between gap-2.5 transition-all ${
           highlightedSection === 'controls'
             ? 'border-cyan-400 ring-2 ring-cyan-400/40'
             : 'border-cyber-border'
@@ -1580,27 +1596,72 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             <Share2 className="w-3.5 h-3.5" />
             <span>Publish Lab</span>
           </button>
-          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-cyber-card border border-cyber-border text-xs">
-            <LayoutGrid className="w-3.5 h-3.5 text-info" />
-            <select
+          <div className="relative">
+            <button
+              type="button"
               aria-label="Layout Presets"
-              defaultValue=""
-              onChange={(e) => {
-                const v = e.target.value as 'default' | 'focus-canvas' | 'focus-inspector' | 'reset';
-                if (v) applyLayoutPreset(v);
-                e.target.value = '';
-              }}
-              className="bg-transparent text-slate-200 font-sans font-semibold text-xs focus:outline-none"
+              onClick={() => setLayoutMenuOpen((o) => !o)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border hover:border-info text-xs font-sans font-semibold text-slate-200 light-pill"
             >
-              <option value="" disabled>
-                Layout Presets
-              </option>
-              <option value="default">Default Split</option>
-              <option value="focus-canvas">Focus Canvas</option>
-              <option value="focus-inspector">Focus Inspector</option>
-              <option value="reset">Reset Layout</option>
-            </select>
+              <LayoutGrid className="w-3.5 h-3.5 text-info" />
+              <span>
+                Layout:{' '}
+                {selectedLayoutPreset === 'focus-canvas'
+                  ? 'Focus Canvas'
+                  : selectedLayoutPreset === 'focus-inspector'
+                    ? 'Focus Inspector'
+                    : 'Default Split'}
+              </span>
+              <Check className="w-3 h-3 text-emerald-400" />
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+
+            {layoutMenuOpen && (
+              <div
+                onMouseLeave={() => setLayoutMenuOpen(false)}
+                className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl z-40 p-1.5 space-y-1"
+              >
+                {(
+                  [
+                    { id: 'default', label: 'Default Split', desc: 'Palette + Canvas + Drawer' },
+                    { id: 'focus-canvas', label: 'Focus Canvas', desc: 'Collapse side & bottom panels' },
+                    { id: 'focus-inspector', label: 'Focus Inspector', desc: 'Expand 6-tab engineering drawer' },
+                    { id: 'reset', label: 'Reset Layout', desc: 'Restore default panel sizes' },
+                  ] as const
+                ).map((item) => {
+                  const isActive =
+                    item.id !== 'reset' && selectedLayoutPreset === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => applyLayoutPreset(item.id)}
+                      className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 transition-colors border ${
+                        isActive
+                          ? 'bg-info/15 border-info/50 text-white'
+                          : 'bg-transparent border-transparent text-slate-300 hover:bg-slate-800/90 hover:text-white'
+                      }`}
+                    >
+                      <div>
+                        <div className="text-xs font-bold">{item.label}</div>
+                        <div className="text-[10px] text-slate-400">{item.desc}</div>
+                      </div>
+                      {isActive && <Check className="w-3.5 h-3.5 text-info shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+          {isFullscreen && (isLeftCollapsed || isBottomCollapsed) && (
+            <button
+              type="button"
+              onClick={() => applyLayoutPreset('default')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-400/50 text-emerald-200 hover:bg-emerald-600/30 font-sans font-bold text-xs"
+            >
+              <span>Restore Panels</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setIsFullscreen((f) => !f)}
@@ -1612,7 +1673,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
             }`}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-            <span>{isFullscreen ? 'Exit Fullscreen' : 'Maximize Workspace'}</span>
+            <span>{isFullscreen ? 'Restore / Exit Maximize' : 'Maximize Workspace'}</span>
           </button>
           <button
             type="button"
@@ -1838,7 +1899,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
       )}
 
       {/* Collapsible Live NOC Telemetry Strip & Architecture Posture Score */}
-      <div className="rounded-xl bg-cyber-panel border border-cyber-border overflow-hidden">
+      <div className="shrink-0 rounded-xl bg-cyber-panel border border-cyber-border overflow-hidden">
         <button
           type="button"
           onClick={() => setNocStripOpen((o) => !o)}
@@ -2013,10 +2074,10 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
       {/* Main Workbench: Resizable 3-Pane Split Layout */}
       <div
         ref={workbenchBodyRef}
-        className={`flex flex-col min-h-0 ${isFullscreen ? 'flex-1' : 'h-[820px]'}`}
+        className={`flex flex-col min-h-0 ${isFullscreen ? 'flex-1 h-full' : 'h-[820px]'}`}
       >
         {/* Top Row: Left Hardware Palette + Vertical Sash + Center Topology Canvas */}
-        <div className="flex-1 min-h-[180px] flex flex-row min-w-0">
+        <div className="flex-1 min-h-0 flex flex-row min-w-0">
           {/* Left Palette (Collapsible 40px Docked Strip OR Resizable Sidebar) */}
           {isLeftCollapsed ? (
             <div className="w-[40px] shrink-0 rounded-xl bg-cyber-panel border border-cyber-border flex flex-col items-center py-2 gap-2 overflow-y-auto select-none">
@@ -2158,7 +2219,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
                 const onMove = (ev: PointerEvent) => {
                   if (resizerRafRef.current) cancelAnimationFrame(resizerRafRef.current);
                   resizerRafRef.current = requestAnimationFrame(() => {
-                    const nextW = Math.min(420, Math.max(180, startW + (ev.clientX - startX)));
+                    const nextW = Math.min(380, Math.max(200, startW + (ev.clientX - startX)));
                     setLeftWidth(nextW);
                   });
                 };
@@ -2178,7 +2239,7 @@ export const NetworkSimulatorWorkbench: React.FC<NetworkSimulatorWorkbenchProps>
 
           {/* Center Interactive Canvas */}
           <div
-            className={`flex-1 min-w-0 h-full relative rounded-xl bg-cyber-panel border overflow-hidden ${
+            className={`flex-1 min-w-0 min-h-0 h-full relative z-10 rounded-xl bg-cyber-panel border overflow-hidden ${
               highlightedSection === 'canvas'
                 ? 'border-cyan-400 ring-2 ring-cyan-400/40'
                 : 'border-cyber-border'

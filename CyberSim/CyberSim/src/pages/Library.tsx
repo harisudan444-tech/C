@@ -18,6 +18,7 @@ import {
   Sparkles,
   Fingerprint,
   Activity,
+  Wrench,
 } from 'lucide-react';
 import { scenarioCatalog } from '@/scenarios/catalog';
 import { CategoryType, DifficultyType, Scenario } from '@/engine/types';
@@ -28,6 +29,7 @@ import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 import { getCvssBadgeMeta } from '@/data/scenarioTemplates';
 import { AttackTopologyTheater } from '@/components/library/AttackTopologyTheater';
 import { getValidatedAttackIds } from '@/simulation/basValidation';
+import { BREAK_FIX_SCENARIOS } from '@/data/breakFixScenarios';
 
 type LibrarySimMode = 'inline' | 'sandbox';
 const SIM_MODE_STORAGE_KEY = 'cybersim.library.simMode';
@@ -116,6 +118,11 @@ export const Library: React.FC = () => {
       active: 'bg-purple-500/20 text-purple-200 border-purple-400/60 shadow-[0_0_14px_rgba(168,85,247,0.25)]',
       glow: 'hover:border-purple-400/55',
     },
+    'break-fix': {
+      badge: 'text-orange-300 bg-orange-500/15 border-orange-400/35',
+      active: 'bg-orange-500/20 text-orange-200 border-orange-400/60 shadow-[0_0_14px_rgba(249,115,22,0.25)]',
+      glow: 'hover:border-orange-400/55',
+    },
   };
 
   const categories: { id: string; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -125,6 +132,7 @@ export const Library: React.FC = () => {
     { id: 'social', label: 'Social Engineering', icon: Users },
     { id: 'system', label: 'System & Memory', icon: Cpu },
     { id: 'crypto', label: 'Applied Cryptography', icon: Key },
+    { id: 'break-fix', label: 'Break-Fix Troubleshooting', icon: Wrench },
   ];
 
   const difficulties: { id: string; label: string; color: string }[] = [
@@ -576,8 +584,50 @@ export const Library: React.FC = () => {
         </section>
       )}
 
-      {/* Attack Scenario Grid */}
+      {/* Attack Scenario Grid (or Break-Fix Production Outage Labs) */}
       <section>
+        {selectedCategory === 'break-fix' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {BREAK_FIX_SCENARIOS.map((bf) => (
+              <div
+                key={bf.id}
+                className="bg-cyber-panel border border-orange-500/35 rounded-xl p-5 flex flex-col justify-between gap-4 hover:border-orange-400/70 transition-all light-lab-card"
+              >
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono uppercase tracking-wider font-semibold px-2 py-0.5 rounded border text-orange-300 bg-orange-500/15 border-orange-400/35">
+                      Break-Fix Production Outage
+                    </span>
+                    <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-300">
+                      {bf.severity} INCIDENT
+                    </span>
+                  </div>
+                  <h3 className="text-base font-bold text-white leading-snug">{bf.title}</h3>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    <strong className="text-amber-300">Symptom:</strong> {bf.symptom}
+                  </p>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    <strong className="text-cyan-300">Root Cause Hint:</strong> {bf.rootCause}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    navigate(
+                      `/sandbox?mode=attack-range&attackId=${encodeURIComponent(
+                        bf.targetAttackRangeId
+                      )}&breakFix=${encodeURIComponent(bf.id)}`
+                    )
+                  }
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>Launch Break-Fix Lab -&gt;</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {filteredScenarios.map((sc) => {
             const completed = isCompleted(sc.id);
@@ -700,6 +750,7 @@ export const Library: React.FC = () => {
             );
           })}
         </div>
+        )}
 
         {customScenarios.length > 0 && (
           <div className="mt-8 space-y-3">

@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  Activity,
   BookmarkPlus,
+  Bot,
   History,
   ArrowLeft,
   BookOpen,
@@ -16,6 +18,8 @@ import {
   SkipForward,
   Sliders,
   Sparkles,
+  Terminal,
+  Wand2,
   Wrench,
   ZoomIn,
   ZoomOut,
@@ -49,6 +53,35 @@ import {
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 import { QuickNodePropertyModal } from './QuickNodePropertyModal';
 import { BasScoreboardStrip } from './BasScoreboardStrip';
+import { NodeTerminalDrawer } from './NodeTerminalDrawer';
+import { PayloadCrafterDrawer } from './PayloadCrafterDrawer';
+import { NodeTelemetryBars } from './NodeTelemetryBars';
+import { SocIncidentDrawer } from './SocIncidentDrawer';
+import {
+  createInitialSocSession,
+  generateSocEvent,
+  quarantineSocSourceIp,
+  SocHuntSessionState,
+} from '@/simulation/socTriageEngine';
+import { evaluateAdaptiveAdversaryPivot } from '@/simulation/adaptiveAdversary';
+import {
+  evaluateBreakFixHealth,
+  getBreakFixScenario,
+} from '@/data/breakFixScenarios';
+import {
+  createInitialTelemetry,
+  getTotalExfiltratedMb,
+  MAX_EXFIL_MB,
+  stepTelemetryMetrics,
+  TelemetrySnapshot,
+} from '@/simulation/telemetryMetrics';
+import {
+  CANONICAL_NORMALIZATION_WASM_SCRIPT,
+  CraftedRequestState,
+  inferCraftedProtocol,
+  PayloadInspectionResult,
+  WafInspectionMode,
+} from '@/simulation/payloadMutator';
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
@@ -103,6 +136,7 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
   onSwitchToFreeform,
 }) => {
   const navigate = useNavigate();
+  const location = useLocation();
   const [selectedAttackId, setSelectedAttackId] = useState(attackId);
   const preset = useMemo(() => getAttackTopologyPreset(selectedAttackId), [selectedAttackId]);
 
@@ -131,6 +165,34 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
     null
   );
   const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
+  const [shellOpen, setShellOpen] = useState(false);
+  const [shellNodeId, setShellNodeId] = useState<string>(preset.nodes[0]?.id || 'n-att');
+  const [crafterOpen, setCrafterOpen] = useState(false);
+  const [wafMode, setWafMode] = useState<WafInspectionMode>('naive-signature');
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
+    createInitialTelemetry(simState.nodes)
+  );
+  const [backgroundTrafficOn, setBackgroundTrafficOn] = useState(false);
+  const [socTriageOpen, setSocTriageOpen] = useState(false);
+  const [socSession, setSocSession] = useState<SocHuntSessionState>(() =>
+    createInitialSocSession()
+  );
+  const [adaptiveAiEnabled, setAdaptiveAiEnabled] = useState(false);
+  const [adaptivePivotCount, setAdaptivePivotCount] = useState(0);
+  const [adaptivePivotLog, setAdaptivePivotLog] = useState<string | null>(null);
+
+  const breakFixId = new URLSearchParams(location.search).get('breakFix');
+  const breakFixScenario = useMemo(
+    () => getBreakFixScenario(breakFixId),
+    [breakFixId]
+  );
+  const breakFixHealth = useMemo(
+    () =>
+      breakFixScenario
+        ? evaluateBreakFixHealth(breakFixScenario.id, simState)
+        : null,
+    [breakFixScenario, simState]
+  );
   const [loadedFromHandoff, setLoadedFromHandoff] = useState(false);
   const [baselineRunSeen, setBaselineRunSeen] = useState(false);
   const [alreadyValidated, setAlreadyValidated] = useState(() => isAttackValidated(attackId));
@@ -164,20 +226,24 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
       setDefenseEnabled(handoff.defenseEnabled);
       setBaselineRunSeen(handoff.baselineRunSeen);
       setLoadedFromHandoff(true);
+      const hydratedNodes = handoff.nodes.map((n) => ({
+        ...n,
+        interfaces: [...n.interfaces],
+        listeningPorts: [...n.listeningPorts],
+        policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
+      }));
       setSimState({
         ...base,
-        nodes: handoff.nodes.map((n) => ({
-          ...n,
-          interfaces: [...n.interfaces],
-          listeningPorts: [...n.listeningPorts],
-          policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
-        })),
+        nodes: hydratedNodes,
       });
+      setTelemetry(createInitialTelemetry(hydratedNodes));
     } else {
       setDefenseEnabled(false);
       setBaselineRunSeen(false);
       setLoadedFromHandoff(false);
-      setSimState(buildAttackRangeState(selectedAttackId, false));
+      const initial = buildAttackRangeState(selectedAttackId, false);
+      setSimState(initial);
+      setTelemetry(createInitialTelemetry(initial.nodes));
     }
     setSelectedNodeId(getAttackTopologyPreset(selectedAttackId).defense.targetNodeId);
   }, [selectedAttackId]);
@@ -274,6 +340,50 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
     launchStage(nextIdx);
   };
 
+  const handleUpgradeWafCanonical = () => {
+    setDefenseEnabled(true);
+    setWafMode('normalized-wasm');
+    wasmVerdictsRef.current = {};
+    setSimState((prev) =>
+      updateNodeProperties(prev, preset.defense.targetNodeId, {
+        wasmActive: true,
+        wasmScript: CANONICAL_NORMALIZATION_WASM_SCRIPT,
+      })
+    );
+  };
+
+  const handleFireCraftedPacket = (
+    req: CraftedRequestState,
+    inspection: PayloadInspectionResult
+  ) => {
+    const src =
+      simState.nodes.find((n) => n.type === 'attacker') || simState.nodes[0];
+    const dst =
+      simState.nodes.find((n) => n.id === preset.killChain[1]?.dstNodeId) ||
+      simState.nodes[simState.nodes.length - 1];
+    if (!src || !dst) return;
+    const protocol = inferCraftedProtocol(req, preset);
+    const wirePayload = `${req.method} ${req.endpoint} | ${req.body}`;
+    wasmVerdictsRef.current = {};
+    setSimState((prev) => {
+      const prepared = inspection.blocked
+        ? updateNodeProperties(prev, preset.defense.targetNodeId, {
+            wasmActive: true,
+            wasmScript: CANONICAL_NORMALIZATION_WASM_SCRIPT,
+          })
+        : updateNodeProperties(prev, preset.defense.targetNodeId, {
+            wasmActive: false,
+          });
+      return spawnPacket(prepared, {
+        srcNodeId: src.id,
+        dstNodeId: dst.id,
+        protocol,
+        payload: wirePayload,
+      });
+    });
+    setIsAnimating(true);
+  };
+
   const handleToggleAllDefenses = () => {
     const next = !defenseEnabled;
     setDefenseEnabled(next);
@@ -288,7 +398,15 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
     setIsAnimating(false);
     setActiveStageIdx(0);
     wasmVerdictsRef.current = {};
-    setSimState(buildAttackRangeState(selectedAttackId, defenseEnabled));
+    const next = buildAttackRangeState(selectedAttackId, defenseEnabled);
+    setSimState(next);
+    setTelemetry(createInitialTelemetry(next.nodes));
+  };
+
+  const handleResetTelemetry = () => {
+    setTelemetry(createInitialTelemetry(simState.nodes));
+    setSnapshotToast('Telemetry & metrics reset');
+    setTimeout(() => setSnapshotToast(null), 2000);
   };
 
   const handleResetCleanBaseline = () => {
@@ -362,6 +480,97 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
     }
   }, [simState.packets, simState.nodes]);
 
+  // Advance telemetry metrics on animation & open breach ticks
+  useEffect(() => {
+    const hasOpenBreach =
+      !defenseEnabled &&
+      simState.packetHistory[0]?.verdict !== 'blocked' &&
+      (simState.nodes.some((n) => n.compromised) ||
+        simState.packetHistory
+          .slice(0, 5)
+          .some((p) => p.verdict === 'delivered' && p.protocol !== 'HTTPS'));
+    if (!isAnimating && !hasOpenBreach) return;
+    const t = window.setInterval(() => {
+      setTelemetry((prev) => stepTelemetryMetrics(prev, simState, defenseEnabled));
+    }, 350);
+    return () => window.clearInterval(t);
+  }, [isAnimating, simState, defenseEnabled]);
+
+  useEffect(() => {
+    if (simState.packetHistory.length > 0) {
+      setTelemetry((prev) => stepTelemetryMetrics(prev, simState, defenseEnabled));
+    }
+  }, [simState.packetHistory.length, defenseEnabled]);
+
+  // Stream Background Enterprise Traffic & tick SOC Hunt SLA countdown
+  useEffect(() => {
+    if (!backgroundTrafficOn && !socTriageOpen) return;
+    if (socSession.contained) return;
+
+    const timer = window.setInterval(() => {
+      setSocSession((prev) => {
+        const nextElapsed = prev.elapsedSec + 1;
+        const nextSla = Math.max(0, prev.slaRemainingSec - 1);
+        const shouldEmit =
+          prev.events.length === 0 || nextElapsed % 2 === 0;
+        const newEvent = shouldEmit
+          ? generateSocEvent(
+              simState,
+              preset,
+              prev.events.length === 1 ? true : undefined
+            )
+          : null;
+        return {
+          ...prev,
+          active: true,
+          elapsedSec: nextElapsed,
+          slaRemainingSec: nextSla,
+          events: newEvent ? [newEvent, ...prev.events].slice(0, 60) : prev.events,
+        };
+      });
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [backgroundTrafficOn, socTriageOpen, socSession.contained, simState, preset]);
+
+  const handleQuarantineSocIp = (ip: string) => {
+    const res = quarantineSocSourceIp(socSession, simState, ip, totalExfilMb);
+    setSocSession(res.nextSession);
+    if (res.nextSimState !== simState) {
+      setSimState(res.nextSimState);
+      setDefenseEnabled(true);
+    }
+    setSnapshotToast(
+      res.wasFalsePositive
+        ? `False Positive: ${ip} is an employee host (-penalty)`
+        : `SOAR Blocked ${ip} • Grade ${res.nextSession.grade}`
+    );
+    setTimeout(() => setSnapshotToast(null), 3000);
+  };
+
+  // Adaptive Adversary AI: 2s pivot after shallow IP ACL block
+  useEffect(() => {
+    if (!adaptiveAiEnabled) return;
+    const latest = simState.packetHistory[0];
+    if (!latest || latest.verdict !== 'blocked') return;
+
+    const timer = window.setTimeout(() => {
+      const res = evaluateAdaptiveAdversaryPivot(
+        simState,
+        defenseEnabled,
+        adaptivePivotCount
+      );
+      if (res.pivoted) {
+        setSimState(res.nextSimState);
+        setAdaptivePivotCount((c) => c + 1);
+        setAdaptivePivotLog(res.logMessage);
+        setIsAnimating(true);
+      }
+    }, 2000);
+
+    return () => window.clearTimeout(timer);
+  }, [adaptiveAiEnabled, simState, defenseEnabled, adaptivePivotCount]);
+
   // 60ms animation ticker
   useEffect(() => {
     if (!isAnimating) return;
@@ -391,6 +600,10 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
   const scoreboard = useMemo(
     () => computeBasScoreboard(simState, defenseEnabled, baselineRunSeen, alreadyValidated),
     [simState, defenseEnabled, baselineRunSeen, alreadyValidated]
+  );
+  const totalExfilMb = useMemo(
+    () => getTotalExfiltratedMb(telemetry, simState.nodes),
+    [telemetry, simState.nodes]
   );
 
   const step1Done = simState.stats.totalSent > 0;
@@ -441,6 +654,11 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
                 {snapshotToast}
               </span>
             )}
+            {totalExfilMb > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 font-mono text-[10px] font-bold text-rose-200 animate-pulse">
+                EXFIL: {totalExfilMb.toFixed(1)} / {MAX_EXFIL_MB} MB
+              </span>
+            )}
           </div>
         </div>
 
@@ -483,6 +701,13 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
           </button>
           <button
             type="button"
+            onClick={handleResetTelemetry}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-panel border border-cyber-border text-slate-300 hover:border-amber-400/50 font-semibold light-pill"
+          >
+            <span>Reset Telemetry &amp; Metrics</span>
+          </button>
+          <button
+            type="button"
             onClick={handleSaveSnapshot}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-panel border border-amber-400/40 text-amber-300 hover:bg-amber-500/15 font-semibold light-pill"
             title="Bookmark current network configuration"
@@ -511,6 +736,71 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
           <button
             type="button"
             onClick={() => {
+              if (!shellOpen && selectedNode) setShellNodeId(selectedNode.id);
+              setShellOpen((o) => !o);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              shellOpen
+                ? 'bg-cyan-600 border-cyan-400 text-white'
+                : 'bg-cyber-panel border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/15 light-pill'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            <span>Node Shell (&gt;_)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCrafterOpen((o) => !o)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              crafterOpen
+                ? 'bg-purple-600 border-purple-400 text-white'
+                : 'bg-cyber-panel border-purple-400/40 text-purple-300 hover:bg-purple-500/15 light-pill'
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Payload Crafter</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setBackgroundTrafficOn((b) => !b)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              backgroundTrafficOn
+                ? 'bg-cyan-700 border-cyan-400 text-white'
+                : 'bg-cyber-panel border-cyber-border text-slate-300 hover:border-cyan-400/50 light-pill'
+            }`}
+          >
+            <span>Background Traffic: {backgroundTrafficOn ? 'ON' : 'OFF'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSocTriageOpen((o) => !o)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              socTriageOpen
+                ? 'bg-amber-600 border-amber-400 text-white'
+                : 'bg-cyber-panel border-amber-400/40 text-amber-300 hover:bg-amber-500/15 light-pill'
+            }`}
+          >
+            <Activity className="w-3.5 h-3.5" />
+            <span>SOC Incident Triage</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAdaptiveAiEnabled((a) => !a);
+              setAdaptivePivotLog(null);
+            }}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              adaptiveAiEnabled
+                ? 'bg-rose-600 border-rose-400 text-white'
+                : 'bg-cyber-panel border-rose-400/40 text-rose-300 hover:bg-rose-500/15 light-pill'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span>Adaptive Adversary AI</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               if (onSwitchToFreeform) {
                 onSwitchToFreeform(selectedAttackId);
               } else {
@@ -526,7 +816,7 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
       </div>
 
       {/* BAS Control Validation Scoreboard + 1-Click Ticket Export */}
-      <div className="px-3.5 py-2 bg-cyber-panel/90 border-b border-cyber-border">
+      <div className="px-3.5 py-2 bg-cyber-panel/90 border-b border-cyber-border space-y-2">
         <BasScoreboardStrip
           scoreboard={scoreboard}
           onExportTicket={() =>
@@ -534,6 +824,38 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
           }
           compact
         />
+        {adaptivePivotLog && (
+          <div className="px-3 py-1.5 rounded-lg bg-rose-500/15 border border-rose-400/45 text-rose-200 font-mono text-[11px] flex items-center gap-2">
+            <Bot className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+            <span>
+              <strong>Red-Team Pivot:</strong> {adaptivePivotLog}
+            </span>
+          </div>
+        )}
+        {breakFixScenario && breakFixHealth && (
+          <div className="px-3 py-2 rounded-lg bg-orange-500/10 border border-orange-400/40 text-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="font-bold text-orange-200 flex items-center gap-2">
+                <Wrench className="w-3.5 h-3.5 text-orange-400" />
+                <span>
+                  Break-Fix ({breakFixScenario.severity}): {breakFixScenario.title}
+                </span>
+              </div>
+              <div className="text-[11px] text-slate-300">
+                {breakFixScenario.symptom} — <em className="text-cyan-300">{breakFixHealth.statusText}</em>
+              </div>
+            </div>
+            <span
+              className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-bold border ${
+                breakFixHealth.fixed
+                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                  : 'bg-rose-500/20 border-rose-400/50 text-rose-200'
+              }`}
+            >
+              Service Health: {breakFixHealth.healthPercent}%
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 2. Main Split Workspace: Center Topology Canvas + Right Collapsible Inspector */}
@@ -762,6 +1084,7 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
                       COMPROMISED
                     </span>
                   )}
+                  <NodeTelemetryBars nodeType={node.type} metrics={telemetry[node.id]} />
                 </div>
               );
             })}
@@ -778,6 +1101,17 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
                 onPointerDown={(e) => e.stopPropagation()}
                 className="absolute z-30 w-52 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShellNodeId(ctxNode.id);
+                    setShellOpen(true);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left font-bold text-cyan-300 hover:bg-cyber-panel"
+                >
+                  Open Node Shell (&gt;_)
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -956,14 +1290,27 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
                   <span className="font-mono text-[10px] uppercase font-bold text-amber-300">
                     Selected Node: {selectedNode.hostname}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setQuickEditNodeId(selectedNode.id)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info/20 border border-info/40 text-info text-[10px] font-bold"
-                  >
-                    <Sliders className="w-3 h-3" />
-                    <span>Edit</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShellNodeId(selectedNode.id);
+                        setShellOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 text-[10px] font-bold"
+                    >
+                      <Terminal className="w-3 h-3" />
+                      <span>Shell (&gt;_)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickEditNodeId(selectedNode.id)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-info/20 border border-info/40 text-info text-[10px] font-bold"
+                    >
+                      <Sliders className="w-3 h-3" />
+                      <span>Edit</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="text-[10.5px] font-mono text-cyan-300">
                   {selectedHw.osiLayer} • {selectedNode.ip} • {selectedNode.securityZone}
@@ -1047,6 +1394,50 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
           </aside>
         )}
       </div>
+
+      {/* Live Interactive Node CLI Shell Drawer */}
+      {shellOpen && (
+        <div className="p-3 bg-cyber-panel border-t border-cyber-border">
+          <NodeTerminalDrawer
+            simState={simState}
+            activeNodeId={shellNodeId}
+            onSelectNodeId={setShellNodeId}
+            preset={preset}
+            onApplyCommandResult={(nextState, meta) => {
+              setSimState(nextState);
+              if (meta.spawnedPacket) setIsAnimating(true);
+            }}
+            onClose={() => setShellOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* Live Payload Crafter & WAF Evasion Lab */}
+      {crafterOpen && (
+        <div className="p-3 bg-cyber-panel border-t border-cyber-border">
+          <PayloadCrafterDrawer
+            preset={preset}
+            defenseEnabled={defenseEnabled}
+            wafMode={wafMode}
+            onChangeWafMode={setWafMode}
+            onUpgradeWafCanonical={handleUpgradeWafCanonical}
+            onFireCraftedPacket={handleFireCraftedPacket}
+            onClose={() => setCrafterOpen(false)}
+          />
+        </div>
+      )}
+
+      {/* SOC Incident Triage & SOAR Containment Drawer */}
+      {socTriageOpen && (
+        <div className="p-3 bg-cyber-panel border-t border-cyber-border">
+          <SocIncidentDrawer
+            session={socSession}
+            onQuarantineIp={handleQuarantineSocIp}
+            onResetHunt={() => setSocSession(createInitialSocSession())}
+            onClose={() => setSocTriageOpen(false)}
+          />
+        </div>
+      )}
 
       {/* Quick Device Property Editor Modal */}
       {quickEditNodeId && (() => {

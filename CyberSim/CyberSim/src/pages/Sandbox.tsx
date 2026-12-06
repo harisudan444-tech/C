@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { createPortal } from 'react-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Globe,
   Terminal,
   Shield,
+  ShieldAlert,
   Layers,
   Sparkles,
   Info,
@@ -41,6 +43,7 @@ export const Sandbox: React.FC = () => {
             : 'corpportal';
   const [activeMode, setActiveMode] = useState<SandboxMode>(resolvedInitialMode);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [isWorkbenchMaximized, setIsWorkbenchMaximized] = useState(false);
 
   useEffect(() => {
     if (modeParam === 'attack-range') {
@@ -55,7 +58,7 @@ export const Sandbox: React.FC = () => {
   }, [customParam, modeParam, hasValidAttackId]);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 md:px-8 py-8 w-full space-y-6 select-text">
+    <div className="max-w-7xl mx-auto px-4 md:px-8 py-6 w-full min-h-screen flex flex-col gap-5 pb-14 select-text">
       <AICopilotDrawer
         isOpen={copilotOpen}
         onClose={() => setCopilotOpen(false)}
@@ -71,7 +74,7 @@ export const Sandbox: React.FC = () => {
         }}
       />
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-cyber-border">
+      <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-cyber-border">
         <div>
           <div className="flex items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider text-info mb-1">
             <Sparkles className="w-4 h-4 text-info" />
@@ -103,7 +106,7 @@ export const Sandbox: React.FC = () => {
       </div>
 
       {/* Mode Switcher Tabs */}
-      <div className="flex flex-wrap items-center gap-2 bg-cyber-panel/80 p-1.5 rounded-xl border border-cyber-border font-sans text-xs light-subpanel">
+      <div className="shrink-0 flex flex-wrap items-center gap-2 bg-cyber-panel/80 p-1.5 rounded-xl border border-cyber-border font-sans text-xs light-subpanel">
         <button
           onClick={() => setActiveMode('corpportal')}
           className={`flex items-center gap-2 px-4 py-2 rounded-lg font-bold transition-all ${
@@ -166,11 +169,15 @@ export const Sandbox: React.FC = () => {
       </div>
 
       {/* Mode Body */}
-      <div className="mt-4 code-surface rounded-2xl border border-cyber-border p-2">
+      <div className="code-surface rounded-2xl border border-cyber-border p-2">
         {activeMode === 'corpportal' && <CorpPortalView />}
         {activeMode === 'terminal' && <SecurityTerminalView />}
         {activeMode === 'range' && (
-          <NetworkSimulatorWorkbench customScenarioId={customParam} attackId={attackIdParam} />
+          <NetworkSimulatorWorkbench
+            customScenarioId={customParam}
+            attackId={attackIdParam}
+            onFullscreenChange={setIsWorkbenchMaximized}
+          />
         )}
         {activeMode === 'attack-range' && (
           <AttackRangePanel
@@ -182,6 +189,30 @@ export const Sandbox: React.FC = () => {
         )}
         {activeMode === 'wasm' && <WasmSandboxRunner />}
       </div>
+
+      {/* Viewport-pinned Ethical Simulation Notice via document.body Portal */}
+      {!isWorkbenchMaximized &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <footer className="fixed bottom-0 left-0 right-0 z-30 border-t border-edge-subtle bg-surface-elevated hud-glass py-2 px-4 md:px-8 text-xs text-content-secondary select-none">
+            <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[11px]">
+                <ShieldAlert className="w-3.5 h-3.5 text-suspicious shrink-0" />
+                <span>
+                  <strong>Ethical Simulation Notice:</strong> All exercises, network models, and databases run exclusively within simulated client-side sandboxes. Zero external traffic is generated.
+                </span>
+              </div>
+              <div className="flex items-center gap-3 text-slate-500 font-mono text-[11px]">
+                <span>CyberSim v0.1.0-alpha</span>
+                <span>•</span>
+                <span>MIT License</span>
+                <span>•</span>
+                <Link to="/case-studies" className="hover:text-info">Case Studies</Link>
+              </div>
+            </div>
+          </footer>,
+          document.body
+        )}
     </div>
   );
 };

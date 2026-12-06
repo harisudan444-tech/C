@@ -426,3 +426,17 @@ Executed via Vitest (`v2.1.9` with `jsdom`): **11 test files, 326 tests — 326 
 - **BAS Control Validation Matrix (`BasScoreboardStrip.tsx`):** Tracks **Prevention** (`BLOCKED` / `BYPASSED` / `PENDING`), **Detection** (`ALERTED` / `SILENT`), and **Validation Lifecycle** (`Baseline Run (Vulnerable)` → `Mitigation Applied` → `Re-Test Verified (Gap Closed)`), persisting mastered attacks in `localStorage` (`cybersim.validatedAttacks`) to render **`Gap Closed`** badges on `Library.tsx` cards.
 - **1-Click Export Gap-to-Ticket:** **Export Remediation Ticket** generates and downloads a structured Markdown ticket (`remediation-<attackId>.md`) containing the scenario summary, traversed hops, MITRE ATT&CK + D3FEND IDs, before/after BAS validation status, and exact Wasm DPI / eBPF XDP / SPIFFE mTLS configuration snippet.
 
+---
+
+## 9. Interactive Offensive/Defensive Labs & SOC Operations (Phase A & Phase B)
+
+### 9.1 Phase A: Live Node CLI Shell & Payload Crafter (`nodeCliEngine.ts` & `payloadMutator.ts`)
+- **Topology-Aware Node CLI Shell (`NodeTerminalDrawer.tsx`):** Provides per-node interactive terminals across attacker (`nmap -sV`, `curl -X POST`, `dig`, `ping -c 3`) and defender (`iptables -A INPUT -s <ip> -j DROP`, `xdp-loader attach --mode fastpath`, `spiffe-ctl enforce`, `tcpdump -n -c 5`) appliances with role-tailored command chips, `Up/Down` history, `Tab` IP auto-completion, and live canvas packet animation.
+- **Live Payload Crafter & WAF Evasion Lab (`PayloadCrafterDrawer.tsx`):** Exposes structured HTTP request editing (`Method`, `Endpoint`, `Headers`, `Body`), 1-click obfuscation transforms (`URL Encode %XX`, `SQL /**/ Bypass`, `Case Jitter`, `Double-URL / Base64`, `Decimal IP SSRF`), and two-tier inspection (`Naive Signature` vs. `Normalized Deep Wasm DPI`).
+
+### 9.2 Phase B: Live Telemetry, SOC Triage Hunt, Adaptive Adversary & Break-Fix Labs
+- **Live Infrastructure Telemetry & Blast-Radius Metrics (`telemetryMetrics.ts` & `NodeTelemetryBars.tsx`):** Tracks real-time `cpuPercent`, `connPoolPercent`, `latencyMs`, and Crown-Jewel `exfiltratedMb` (`0.0–500.0 MB`), rendering color-coded micro-telemetry bars on every node card and halting exfiltration immediately upon containment.
+- **Background Enterprise Traffic & SOC Incident Response (`socTriageEngine.ts` & `SocIncidentDrawer.tsx`):** Streams benign enterprise noise alongside high-entropy C2/SQLi/SSRF indicators with a `02:00` Containment SLA countdown, MTTC tracking, false-positive penalty scoring, SOAR IP quarantine, and `S`/`A`/`B`/`C` grading.
+- **Adaptive Adversary AI & Break-Fix Production Outage Labs (`adaptiveAdversary.ts` & `breakFixScenarios.ts`):** When **Adaptive Adversary AI** is active, shallow IP-only ACL blocks trigger a 2-second adversary IP rotation and URL-encoded evasion pivot until defense-in-depth (canonical Wasm DPI / SPIFFE mTLS / eBPF XDP) is enforced. Additionally, 4 **Break-Fix Troubleshooting** outage labs in `Library.tsx` challenge learners to restore `100%` service health without opening security gaps.
+
+

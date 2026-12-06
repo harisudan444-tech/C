@@ -11,6 +11,8 @@ import {
   Shield,
   ShieldAlert,
   ShieldCheck,
+  Terminal,
+  Wand2,
 } from 'lucide-react';
 import { getAttackTopologyPreset } from '@/data/attackTopologies';
 import { getHardwareKnowledge } from '@/data/hardwareCatalog';
@@ -40,6 +42,23 @@ import {
 import { HardwareNodeSvg } from '@/components/sandbox/HardwareNodeSvg';
 import { QuickNodePropertyModal } from '@/components/sandbox/QuickNodePropertyModal';
 import { BasScoreboardStrip } from '@/components/sandbox/BasScoreboardStrip';
+import { NodeTerminalDrawer } from '@/components/sandbox/NodeTerminalDrawer';
+import { PayloadCrafterDrawer } from '@/components/sandbox/PayloadCrafterDrawer';
+import { NodeTelemetryBars } from '@/components/sandbox/NodeTelemetryBars';
+import {
+  createInitialTelemetry,
+  getTotalExfiltratedMb,
+  MAX_EXFIL_MB,
+  stepTelemetryMetrics,
+  TelemetrySnapshot,
+} from '@/simulation/telemetryMetrics';
+import {
+  CANONICAL_NORMALIZATION_WASM_SCRIPT,
+  CraftedRequestState,
+  inferCraftedProtocol,
+  PayloadInspectionResult,
+  WafInspectionMode,
+} from '@/simulation/payloadMutator';
 import {
   CARD_HEIGHT,
   CARD_WIDTH,
@@ -110,6 +129,13 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     null
   );
   const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
+  const [shellOpen, setShellOpen] = useState(false);
+  const [shellNodeId, setShellNodeId] = useState<string>(preset.nodes[0]?.id || 'n-att');
+  const [crafterOpen, setCrafterOpen] = useState(false);
+  const [wafMode, setWafMode] = useState<WafInspectionMode>('naive-signature');
+  const [telemetry, setTelemetry] = useState<TelemetrySnapshot>(() =>
+    createInitialTelemetry(simState.nodes)
+  );
   const [baselineRunSeen, setBaselineRunSeen] = useState(false);
   const [alreadyValidated, setAlreadyValidated] = useState(() => isAttackValidated(attackId));
   const theaterCanvasRef = useRef<HTMLDivElement | null>(null);
@@ -135,7 +161,9 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     setAlreadyValidated(isAttackValidated(attackId));
     setInspectedNodeId(preset.defense.targetNodeId);
     wasmVerdictsRef.current = {};
-    setSimState(buildInitialTheaterState(attackId, false));
+    const initial = buildInitialTheaterState(attackId, false);
+    setSimState(initial);
+    setTelemetry(createInitialTelemetry(initial.nodes));
   }, [attackId, preset.defense.targetNodeId]);
 
   // Track BAS baseline & gap-closed validation lifecycle
@@ -178,12 +206,62 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     setSimState(buildInitialTheaterState(attackId, next));
   };
 
+  const handleUpgradeWafCanonical = () => {
+    setDefenseEnabled(true);
+    setWafMode('normalized-wasm');
+    wasmVerdictsRef.current = {};
+    setSimState((prev) =>
+      updateNodeProperties(prev, preset.defense.targetNodeId, {
+        wasmActive: true,
+        wasmScript: CANONICAL_NORMALIZATION_WASM_SCRIPT,
+      })
+    );
+  };
+
+  const handleFireCraftedPacket = (
+    req: CraftedRequestState,
+    inspection: PayloadInspectionResult
+  ) => {
+    const src =
+      simState.nodes.find((n) => n.type === 'attacker') || simState.nodes[0];
+    const dst =
+      simState.nodes.find((n) => n.id === preset.killChain[1]?.dstNodeId) ||
+      simState.nodes[simState.nodes.length - 1];
+    if (!src || !dst) return;
+    const protocol = inferCraftedProtocol(req, preset);
+    const wirePayload = `${req.method} ${req.endpoint} | ${req.body}`;
+    wasmVerdictsRef.current = {};
+    setSimState((prev) => {
+      const prepared = inspection.blocked
+        ? updateNodeProperties(prev, preset.defense.targetNodeId, {
+            wasmActive: true,
+            wasmScript: CANONICAL_NORMALIZATION_WASM_SCRIPT,
+          })
+        : updateNodeProperties(prev, preset.defense.targetNodeId, {
+            wasmActive: false,
+          });
+      return spawnPacket(prepared, {
+        srcNodeId: src.id,
+        dstNodeId: dst.id,
+        protocol,
+        payload: wirePayload,
+      });
+    });
+    setIsAnimating(true);
+  };
+
   const handleReset = () => {
     setFullPlayQueue([]);
     setIsAnimating(false);
     wasmVerdictsRef.current = {};
     setActiveStageIndex(0);
-    setSimState(buildInitialTheaterState(attackId, defenseEnabled));
+    const next = buildInitialTheaterState(attackId, defenseEnabled);
+    setSimState(next);
+    setTelemetry(createInitialTelemetry(next.nodes));
+  };
+
+  const handleResetTelemetry = () => {
+    setTelemetry(createInitialTelemetry(simState.nodes));
   };
 
   const launchStage = (stageIdx: number) => {
@@ -254,6 +332,28 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     return () => window.clearInterval(timer);
   }, [isAnimating]);
 
+  // Advance telemetry metrics on animation & open breach ticks
+  useEffect(() => {
+    const hasOpenBreach =
+      !defenseEnabled &&
+      simState.packetHistory[0]?.verdict !== 'blocked' &&
+      (simState.nodes.some((n) => n.compromised) ||
+        simState.packetHistory
+          .slice(0, 5)
+          .some((p) => p.verdict === 'delivered' && p.protocol !== 'HTTPS'));
+    if (!isAnimating && !hasOpenBreach) return;
+    const t = window.setInterval(() => {
+      setTelemetry((prev) => stepTelemetryMetrics(prev, simState, defenseEnabled));
+    }, 350);
+    return () => window.clearInterval(t);
+  }, [isAnimating, simState, defenseEnabled]);
+
+  useEffect(() => {
+    if (simState.packetHistory.length > 0) {
+      setTelemetry((prev) => stepTelemetryMetrics(prev, simState, defenseEnabled));
+    }
+  }, [simState.packetHistory.length, defenseEnabled]);
+
   // Advance queued stages when packets finish
   useEffect(() => {
     if (!isAnimating || simState.packets.length > 0) return;
@@ -268,6 +368,10 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
 
   const activeStage = preset.killChain[activeStageIndex];
   const lastPacket = simState.packetHistory[0] || null;
+  const totalExfilMb = useMemo(
+    () => getTotalExfiltratedMb(telemetry, simState.nodes),
+    [telemetry, simState.nodes]
+  );
   const scoreboard = useMemo(
     () => computeBasScoreboard(simState, defenseEnabled, baselineRunSeen, alreadyValidated),
     [simState, defenseEnabled, baselineRunSeen, alreadyValidated]
@@ -288,6 +392,11 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 font-mono text-[10px] font-bold text-emerald-300">
               {preset.defense.d3fendId} · {preset.defense.d3fendName}
             </span>
+            {totalExfilMb > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-400/50 font-mono text-[10px] font-bold text-rose-200 animate-pulse">
+                EXFIL: {totalExfilMb.toFixed(1)} / {MAX_EXFIL_MB} MB
+              </span>
+            )}
           </div>
           <p className="text-[11px] text-slate-300">{preset.summary}</p>
         </div>
@@ -311,6 +420,13 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
           </button>
           <button
             type="button"
+            onClick={handleResetTelemetry}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-card border border-cyber-border hover:border-amber-400/50 text-slate-300 text-xs font-semibold light-pill"
+          >
+            <span>Reset Telemetry &amp; Metrics</span>
+          </button>
+          <button
+            type="button"
             onClick={handleToggleDefense}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-all ${
               defenseEnabled
@@ -329,6 +445,33 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
             <BookOpen className="w-3.5 h-3.5" />
             <span>{guideOpen ? 'Hide Guide' : 'Show Guide'}</span>
             {guideOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!shellOpen) setShellNodeId(inspectedNodeId);
+              setShellOpen((o) => !o);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold light-pill ${
+              shellOpen
+                ? 'bg-cyan-600 border-cyan-400 text-white'
+                : 'bg-cyber-card border-cyan-400/40 text-cyan-300 hover:bg-cyan-500/15'
+            }`}
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            <span>Node Shell (&gt;_)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCrafterOpen((o) => !o)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-bold light-pill ${
+              crafterOpen
+                ? 'bg-purple-600 border-purple-400 text-white'
+                : 'bg-cyber-card border-purple-400/40 text-purple-300 hover:bg-purple-500/15'
+            }`}
+          >
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Payload Crafter</span>
           </button>
           <button
             type="button"
@@ -648,6 +791,7 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
                     COMPROMISED
                   </span>
                 )}
+                <NodeTelemetryBars nodeType={node.type} metrics={telemetry[node.id]} />
               </div>
             );
           })}
@@ -669,6 +813,17 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
               onMouseDown={(e) => e.stopPropagation()}
               className="absolute z-30 w-52 rounded-xl bg-cyber-card border border-cyber-border shadow-xl py-1 text-xs"
             >
+              <button
+                type="button"
+                onClick={() => {
+                  setShellNodeId(ctxNode.id);
+                  setShellOpen(true);
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left font-bold text-cyan-300 hover:bg-cyber-panel"
+              >
+                Open Node Shell (&gt;_)
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -808,6 +963,17 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
                 <span className="px-2 py-0.5 rounded bg-cyber-panel border border-cyber-border text-amber-300">
                   Zone: {inspectedNode.securityZone}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShellNodeId(inspectedNode.id);
+                    setShellOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-300 font-bold"
+                >
+                  <Terminal className="w-3 h-3" />
+                  <span>Open Node Shell (&gt;_)</span>
+                </button>
               </div>
             </div>
             <p className="text-[11px] text-slate-200 leading-relaxed">
@@ -822,6 +988,35 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
           </div>
         );
       })()}
+      {/* Compact Live Interactive Node CLI Shell */}
+      {shellOpen && (
+        <NodeTerminalDrawer
+          simState={simState}
+          activeNodeId={shellNodeId}
+          onSelectNodeId={setShellNodeId}
+          preset={preset}
+          onApplyCommandResult={(nextState, meta) => {
+            setSimState(nextState);
+            if (meta.spawnedPacket) setIsAnimating(true);
+          }}
+          onClose={() => setShellOpen(false)}
+          compact
+        />
+      )}
+
+      {/* Live Payload Crafter & WAF Evasion Lab */}
+      {crafterOpen && (
+        <PayloadCrafterDrawer
+          preset={preset}
+          defenseEnabled={defenseEnabled}
+          wafMode={wafMode}
+          onChangeWafMode={setWafMode}
+          onUpgradeWafCanonical={handleUpgradeWafCanonical}
+          onFireCraftedPacket={handleFireCraftedPacket}
+          onClose={() => setCrafterOpen(false)}
+        />
+      )}
+
       {/* Quick Device Property Editor Modal */}
       {quickEditNodeId && (() => {
         const target = simState.nodes.find((n) => n.id === quickEditNodeId);

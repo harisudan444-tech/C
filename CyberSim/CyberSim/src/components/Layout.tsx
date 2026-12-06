@@ -36,6 +36,7 @@ const THEME_OPTIONS: { id: CyberTheme; label: string; dot: string }[] = [
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
   const isLab = location.pathname.startsWith('/lab');
+  const isSandbox = location.pathname.startsWith('/sandbox');
   const { reducedMotion, toggleReducedMotion, theme, setTheme } = useUIStore();
   const [user, setUser] = useState<AuthUser | null>(() => apiClient.getCurrentUser());
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -321,8 +322,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         {children}
       </main>
 
-      {/* Footer with Persistent Ethical Notice (PROJECT_SPEC Section 3) */}
-      <footer className="relative border-t border-edge-subtle bg-surface-elevated hud-glass py-2.5 px-4 md:px-8 text-xs text-content-secondary shrink-0 z-30 select-none">
+      {/* Footer with Persistent Ethical Notice (Sandbox renders its own viewport-pinned portal footer) */}
+      {!isSandbox && (
+      <footer className="relative border-t border-edge-subtle bg-surface-elevated hud-glass py-2.5 px-4 md:px-8 text-xs text-content-secondary shrink-0 z-20 select-none">
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[11px]">
             <ShieldAlert className="w-3.5 h-3.5 text-suspicious shrink-0" />
@@ -339,6 +341,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
         </div>
       </footer>
+      )}
     </div>
   );
 };
