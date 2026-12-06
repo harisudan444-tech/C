@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  BookmarkPlus,
+  History,
   ArrowLeft,
   BookOpen,
   CheckCircle2,
@@ -13,6 +15,7 @@ import {
   ShieldCheck,
   SkipForward,
   Sliders,
+  Sparkles,
   Wrench,
   ZoomIn,
   ZoomOut,
@@ -22,12 +25,21 @@ import { getHardwareKnowledge } from '@/data/hardwareCatalog';
 import {
   createInitialTopology,
   NetworkNode,
-  NetworkPacket,
   NetworkSimulationState,
   spawnPacket,
   stepSimulation,
   updateNodeProperties,
 } from '@/simulation/networkEngine';
+import {
+  clearTheaterHandoff,
+  computeBasScoreboard,
+  downloadRemediationTicket,
+  hasBlockedTraffic,
+  hasDeliveredTraffic,
+  isAttackValidated,
+  loadTheaterHandoff,
+  markAttackValidated,
+} from '@/simulation/basValidation';
 import {
   DEFAULT_WASM_PACKET_SCRIPT,
   DEFAULT_XDP_CONFIG,
@@ -36,14 +48,18 @@ import {
 } from '@/simulation/wasmPacketHook';
 import { HardwareNodeSvg } from './HardwareNodeSvg';
 import { QuickNodePropertyModal } from './QuickNodePropertyModal';
+import { BasScoreboardStrip } from './BasScoreboardStrip';
+import {
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  computePortLinkGeometry,
+  getPacketPositionOnPortPath,
+} from './topologyGeometry';
 
 interface AttackRangePanelProps {
   attackId: string;
   onSwitchToFreeform?: (attackId: string) => void;
 }
-
-const NODE_W = 166;
-const NODE_H = 86;
 
 function buildAttackRangeState(attackId: string, defenseEnabled: boolean): NetworkSimulationState {
   const preset = getAttackTopologyPreset(attackId);
@@ -115,6 +131,14 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
     null
   );
   const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
+  const [loadedFromHandoff, setLoadedFromHandoff] = useState(false);
+  const [baselineRunSeen, setBaselineRunSeen] = useState(false);
+  const [alreadyValidated, setAlreadyValidated] = useState(() => isAttackValidated(attackId));
+  const [goldenSnapshot, setGoldenSnapshot] = useState<{
+    nodes: NetworkNode[];
+    defenseEnabled: boolean;
+  } | null>(null);
+  const [snapshotToast, setSnapshotToast] = useState<string | null>(null);
   const wasmVerdictsRef = useRef<
     Record<string, { action: 'ALLOW' | 'DROP' | 'ALERT'; reason: string }>
   >({});
@@ -124,16 +148,58 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
   }, [attackId]);
 
   useEffect(() => {
-    setDefenseEnabled(false);
+    const handoff = loadTheaterHandoff(selectedAttackId);
     setActiveStageIdx(0);
     setFullPlayQueue([]);
     setIsAnimating(false);
     setContextMenu(null);
     setQuickEditNodeId(null);
+    setGoldenSnapshot(null);
+    setSnapshotToast(null);
+    setAlreadyValidated(isAttackValidated(selectedAttackId));
     wasmVerdictsRef.current = {};
-    setSimState(buildAttackRangeState(selectedAttackId, false));
+
+    if (handoff) {
+      const base = buildAttackRangeState(selectedAttackId, handoff.defenseEnabled);
+      setDefenseEnabled(handoff.defenseEnabled);
+      setBaselineRunSeen(handoff.baselineRunSeen);
+      setLoadedFromHandoff(true);
+      setSimState({
+        ...base,
+        nodes: handoff.nodes.map((n) => ({
+          ...n,
+          interfaces: [...n.interfaces],
+          listeningPorts: [...n.listeningPorts],
+          policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
+        })),
+      });
+    } else {
+      setDefenseEnabled(false);
+      setBaselineRunSeen(false);
+      setLoadedFromHandoff(false);
+      setSimState(buildAttackRangeState(selectedAttackId, false));
+    }
     setSelectedNodeId(getAttackTopologyPreset(selectedAttackId).defense.targetNodeId);
   }, [selectedAttackId]);
+
+  // Track BAS baseline & gap-closed validation lifecycle
+  useEffect(() => {
+    const hasDelivered = hasDeliveredTraffic(simState);
+    const hasBlocked = hasBlockedTraffic(simState);
+    if (!defenseEnabled && hasDelivered && !baselineRunSeen) {
+      setBaselineRunSeen(true);
+    }
+    if (defenseEnabled && hasBlocked && !alreadyValidated) {
+      markAttackValidated(selectedAttackId);
+      setAlreadyValidated(true);
+    }
+  }, [
+    simState,
+    defenseEnabled,
+    baselineRunSeen,
+    alreadyValidated,
+    selectedAttackId,
+  ]);
 
   // Native non-passive wheel zoom centered on cursor
   useEffect(() => {
@@ -225,6 +291,59 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
     setSimState(buildAttackRangeState(selectedAttackId, defenseEnabled));
   };
 
+  const handleResetCleanBaseline = () => {
+    clearTheaterHandoff(selectedAttackId);
+    setLoadedFromHandoff(false);
+    setDefenseEnabled(false);
+    setFullPlayQueue([]);
+    setIsAnimating(false);
+    setActiveStageIdx(0);
+    wasmVerdictsRef.current = {};
+    setSimState(buildAttackRangeState(selectedAttackId, false));
+    setSnapshotToast('Reset to clean baseline');
+    setTimeout(() => setSnapshotToast(null), 2400);
+  };
+
+  const handleSaveSnapshot = () => {
+    setGoldenSnapshot({
+      defenseEnabled,
+      nodes: simState.nodes.map((n) => ({
+        ...n,
+        interfaces: [...n.interfaces],
+        listeningPorts: [...n.listeningPorts],
+        policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
+      })),
+    });
+    setSnapshotToast('Lab snapshot saved');
+    setTimeout(() => setSnapshotToast(null), 2400);
+  };
+
+  const handleRevertGolden = () => {
+    setFullPlayQueue([]);
+    setIsAnimating(false);
+    setActiveStageIdx(0);
+    wasmVerdictsRef.current = {};
+    if (goldenSnapshot) {
+      const base = buildAttackRangeState(selectedAttackId, goldenSnapshot.defenseEnabled);
+      setDefenseEnabled(goldenSnapshot.defenseEnabled);
+      setSimState({
+        ...base,
+        nodes: goldenSnapshot.nodes.map((n) => ({
+          ...n,
+          interfaces: [...n.interfaces],
+          listeningPorts: [...n.listeningPorts],
+          policies: { ...n.policies, customAclRules: [...n.policies.customAclRules] },
+        })),
+      });
+      setSnapshotToast('Reverted to saved snapshot');
+    } else {
+      setDefenseEnabled(false);
+      setSimState(buildAttackRangeState(selectedAttackId, false));
+      setSnapshotToast('Reverted to golden baseline');
+    }
+    setTimeout(() => setSnapshotToast(null), 2400);
+  };
+
   // Evaluate Wasm DPI hooks
   useEffect(() => {
     if (simState.packets.length === 0) return;
@@ -269,21 +388,10 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
   const selectedNode =
     simState.nodes.find((n) => n.id === selectedNodeId) || simState.nodes[0] || null;
   const selectedHw = selectedNode ? getHardwareKnowledge(selectedNode.type) : null;
-
-  const nodeCenter = (n: NetworkNode) => ({ x: n.x + NODE_W / 2, y: n.y + NODE_H / 2 });
-  const getPacketPos = (pkt: NetworkPacket) => {
-    if (pkt.pathNodeIds.length < 2) return null;
-    const totalSegs = pkt.pathNodeIds.length - 1;
-    const scaled = (pkt.progress / 100) * totalSegs;
-    const idx = Math.min(totalSegs - 1, Math.floor(scaled));
-    const localT = scaled - idx;
-    const a = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx]);
-    const b = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx + 1]);
-    if (!a || !b) return null;
-    const ca = nodeCenter(a);
-    const cb = nodeCenter(b);
-    return { x: ca.x + (cb.x - ca.x) * localT, y: ca.y + (cb.y - ca.y) * localT };
-  };
+  const scoreboard = useMemo(
+    () => computeBasScoreboard(simState, defenseEnabled, baselineRunSeen, alreadyValidated),
+    [simState, defenseEnabled, baselineRunSeen, alreadyValidated]
+  );
 
   const step1Done = simState.stats.totalSent > 0;
   const step2Done =
@@ -322,6 +430,17 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
             <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 font-mono text-[10px] font-bold text-emerald-300">
               {preset.defense.d3fendId} · {preset.defense.d3fendName}
             </span>
+            {loadedFromHandoff && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-info/15 border border-info/45 font-mono text-[10px] font-bold text-info">
+                <Sparkles className="w-3 h-3" />
+                <span>Loaded with your inline theater changes</span>
+              </span>
+            )}
+            {snapshotToast && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/45 font-mono text-[10px] font-bold text-emerald-200">
+                {snapshotToast}
+              </span>
+            )}
           </div>
         </div>
 
@@ -364,6 +483,33 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
           </button>
           <button
             type="button"
+            onClick={handleSaveSnapshot}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-panel border border-amber-400/40 text-amber-300 hover:bg-amber-500/15 font-semibold light-pill"
+            title="Bookmark current network configuration"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5" />
+            <span>Save Lab Snapshot</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRevertGolden}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-panel border border-cyber-border text-slate-200 hover:border-amber-400/50 font-semibold light-pill"
+            title={goldenSnapshot ? 'Revert to saved snapshot' : 'Revert to clean golden baseline'}
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Revert to Golden Baseline</span>
+          </button>
+          {loadedFromHandoff && (
+            <button
+              type="button"
+              onClick={handleResetCleanBaseline}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyber-panel border border-rose-400/40 text-rose-300 hover:bg-rose-500/15 font-semibold light-pill"
+            >
+              <span>Reset to Clean Baseline</span>
+            </button>
+          )}
+          <button
+            type="button"
             onClick={() => {
               if (onSwitchToFreeform) {
                 onSwitchToFreeform(selectedAttackId);
@@ -377,6 +523,17 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
             <span>Switch to Freeform Builder</span>
           </button>
         </div>
+      </div>
+
+      {/* BAS Control Validation Scoreboard + 1-Click Ticket Export */}
+      <div className="px-3.5 py-2 bg-cyber-panel/90 border-b border-cyber-border">
+        <BasScoreboardStrip
+          scoreboard={scoreboard}
+          onExportTicket={() =>
+            downloadRemediationTicket(preset, simState, defenseEnabled, scoreboard)
+          }
+          compact
+        />
       </div>
 
       {/* 2. Main Split Workspace: Center Topology Canvas + Right Collapsible Inspector */}
@@ -457,41 +614,57 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
             }}
             className="absolute inset-0 pointer-events-none"
           >
-            <svg width="1200" height="700" className="overflow-visible">
+            <svg width="1240" height="440" className="overflow-visible">
+              {/* Zone Background Boxes */}
+              <g opacity="0.9">
+                <rect x="16" y="36" width="468" height="204" rx="14" fill="#ef4444" fillOpacity="0.06" stroke="#ef4444" strokeOpacity="0.28" strokeDasharray="6 4" />
+                <text x="28" y="54" fill="#fca5a5" fontSize="9.5" fontFamily="monospace" fontWeight="bold">WAN (UNTRUSTED)</text>
+
+                <rect x="498" y="36" width="468" height="204" rx="14" fill="#06b6d4" fillOpacity="0.06" stroke="#06b6d4" strokeOpacity="0.28" strokeDasharray="6 4" />
+                <text x="510" y="54" fill="#67e8f9" fontSize="9.5" fontFamily="monospace" fontWeight="bold">DMZ PERIMETER</text>
+
+                <rect x="256" y="252" width="468" height="132" rx="14" fill="#6366f1" fillOpacity="0.07" stroke="#818cf8" strokeOpacity="0.3" strokeDasharray="6 4" />
+                <text x="268" y="270" fill="#a5b4fc" fontSize="9.5" fontFamily="monospace" fontWeight="bold">INTERNAL LAN &amp; TELEMETRY</text>
+
+                <rect x="980" y="36" width="224" height="204" rx="14" fill="#a855f7" fillOpacity="0.08" stroke="#c084fc" strokeOpacity="0.32" strokeDasharray="6 4" />
+                <text x="992" y="54" fill="#e9d5ff" fontSize="9.5" fontFamily="monospace" fontWeight="bold">CROWN JEWEL VAULT</text>
+              </g>
+
               {simState.links.map((link) => {
                 const a = simState.nodes.find((n) => n.id === link.srcNodeId);
                 const b = simState.nodes.find((n) => n.id === link.dstNodeId);
                 if (!a || !b) return null;
-                const ca = nodeCenter(a);
-                const cb = nodeCenter(b);
-                const mx = (ca.x + cb.x) / 2;
-                const my = (ca.y + cb.y) / 2;
-                const d = `M ${ca.x} ${ca.y} C ${mx} ${ca.y}, ${mx} ${cb.y}, ${cb.x} ${cb.y}`;
+                const geom = computePortLinkGeometry(a, b);
+                const strokeColor = link.medium === 'encrypted-vpn' ? '#a855f7' : '#38bdf8';
                 return (
                   <g key={link.id}>
                     <path
-                      d={d}
+                      d={geom.pathD}
                       fill="none"
-                      stroke={link.medium === 'encrypted-vpn' ? '#a855f7' : '#38bdf8'}
+                      stroke={strokeColor}
                       strokeWidth="2.5"
                       strokeDasharray={link.medium === 'encrypted-vpn' ? '6 4' : undefined}
-                      strokeOpacity="0.75"
+                      strokeOpacity="0.82"
                     />
+                    <circle cx={geom.sx} cy={geom.sy} r="3.5" fill={strokeColor} stroke="#0f172a" strokeWidth="1.2" />
+                    <circle cx={geom.ex} cy={geom.ey} r="3.5" fill={strokeColor} stroke="#0f172a" strokeWidth="1.2" />
                     <rect
-                      x={mx - 30}
-                      y={my - 9}
-                      width="60"
-                      height="18"
+                      x={geom.labelX - 27}
+                      y={geom.labelY - 8}
+                      width="54"
+                      height="16"
                       rx="4"
                       fill="#0f172a"
+                      fillOpacity="0.98"
                       stroke="#334155"
+                      strokeWidth="1"
                     />
                     <text
-                      x={mx}
-                      y={my + 3}
+                      x={geom.labelX}
+                      y={geom.labelY + 3}
                       textAnchor="middle"
                       fill="#cbd5e1"
-                      fontSize="8.5"
+                      fontSize="7.5"
                       fontFamily="monospace"
                     >
                       {link.srcPort}↔{link.dstPort}
@@ -501,14 +674,14 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
               })}
 
               {simState.packets.map((pkt) => {
-                const pos = getPacketPos(pkt);
+                const pos = getPacketPositionOnPortPath(simState.nodes, pkt);
                 if (!pos) return null;
                 const color = pkt.protocol === 'HTTPS' ? '#22c55e' : '#f43f5e';
                 return (
                   <g key={pkt.id} transform={`translate(${pos.x}, ${pos.y})`}>
                     <circle r="11" fill={color} fillOpacity="0.24" />
                     <circle r="5.5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
-                    <rect x="-26" y="-23" width="52" height="14" rx="3" fill="#0f172a" stroke={color} />
+                    <rect x="-26" y="-23" width="52" height="14" rx="3" fill="#0f172a" fillOpacity="0.98" stroke={color} />
                     <text
                       x="0"
                       y="-13"
@@ -533,7 +706,7 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
               return (
                 <div
                   key={node.id}
-                  style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H }}
+                  style={{ left: node.x, top: node.y, width: CARD_WIDTH, height: CARD_HEIGHT }}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     setContextMenu(null);
@@ -552,7 +725,7 @@ export const AttackRangePanel: React.FC<AttackRangePanelProps> = ({
                       nodeId: node.id,
                     });
                   }}
-                  className={`pointer-events-auto absolute rounded-xl p-2 bg-cyber-card/95 border-2 flex items-center gap-2 cursor-pointer transition-all ${
+                  className={`topology-node-card pointer-events-auto absolute rounded-xl px-2.5 py-2 border-2 flex items-center gap-2 cursor-pointer transition-all shadow-md ${
                     node.compromised
                       ? 'border-rose-500 ring-4 ring-rose-500/35'
                       : blockedHere

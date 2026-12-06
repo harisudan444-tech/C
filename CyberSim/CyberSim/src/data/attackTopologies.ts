@@ -52,14 +52,14 @@ function makeWebDmzNodes(webHost = 'app-prod-01', wafHost = 'waf-proxy-01'): {
   nodes: NetworkNode[];
   links: NetworkLink[];
 } {
-  const att = createHardwareNode('attacker', 40, 140, {
+  const att = createHardwareNode('attacker', 40, 120, {
     id: 'n-att',
     hostname: 'kali-red-01',
     ip: '203.0.113.50',
     cidr: '203.0.113.0/24',
     securityZone: 'External WAN',
   });
-  const rtr = createHardwareNode('router', 220, 140, {
+  const rtr = createHardwareNode('router', 280, 120, {
     id: 'n-rtr',
     hostname: 'edge-rtr-01',
     ip: '10.0.0.1',
@@ -67,7 +67,7 @@ function makeWebDmzNodes(webHost = 'app-prod-01', wafHost = 'waf-proxy-01'): {
     vlan: 'VLAN 5',
     securityZone: 'External WAN',
   });
-  const waf = createHardwareNode('waf', 400, 140, {
+  const waf = createHardwareNode('waf', 520, 120, {
     id: 'n-waf',
     hostname: wafHost,
     ip: '10.0.5.10',
@@ -83,7 +83,7 @@ function makeWebDmzNodes(webHost = 'app-prod-01', wafHost = 'waf-proxy-01'): {
       customAclRules: [],
     },
   });
-  const web = createHardwareNode('web-server', 580, 140, {
+  const web = createHardwareNode('web-server', 760, 120, {
     id: 'n-web',
     hostname: webHost,
     ip: '10.0.10.20',
@@ -92,7 +92,7 @@ function makeWebDmzNodes(webHost = 'app-prod-01', wafHost = 'waf-proxy-01'): {
     securityZone: 'DMZ',
     spiffeId: 'spiffe://cybersim.local/ns/prod/sa/web-server',
   });
-  const db = createHardwareNode('database', 760, 140, {
+  const db = createHardwareNode('database', 1000, 120, {
     id: 'n-db',
     hostname: 'pg-vault-01',
     ip: '10.0.50.10',
@@ -101,7 +101,7 @@ function makeWebDmzNodes(webHost = 'app-prod-01', wafHost = 'waf-proxy-01'): {
     securityZone: 'Restricted Vault',
     spiffeId: 'spiffe://cybersim.local/ns/prod/sa/database',
   });
-  const siem = createHardwareNode('siem', 580, 290, {
+  const siem = createHardwareNode('siem', 520, 280, {
     id: 'n-siem',
     hostname: 'siem-soc-01',
     ip: '10.0.99.10',
@@ -125,14 +125,14 @@ function makeNetworkPerimeterNodes(withVpn = false): {
   nodes: NetworkNode[];
   links: NetworkLink[];
 } {
-  const att = createHardwareNode('attacker', 40, 140, {
+  const att = createHardwareNode('attacker', 40, 120, {
     id: 'n-att',
     hostname: 'kali-red-01',
     ip: '203.0.113.50',
     cidr: '203.0.113.0/24',
     securityZone: 'External WAN',
   });
-  const fw = createHardwareNode('firewall', 230, 140, {
+  const fw = createHardwareNode('firewall', 280, 120, {
     id: 'n-fw',
     hostname: 'ngfw-01',
     ip: '10.0.1.1',
@@ -149,7 +149,7 @@ function makeNetworkPerimeterNodes(withVpn = false): {
     },
   });
   const mid = withVpn
-    ? createHardwareNode('vpn-gateway', 420, 140, {
+    ? createHardwareNode('vpn-gateway', 520, 120, {
         id: 'n-mid',
         hostname: 'vpn-gw-01',
         ip: '10.0.2.1',
@@ -157,7 +157,7 @@ function makeNetworkPerimeterNodes(withVpn = false): {
         vlan: 'VLAN 15',
         securityZone: 'DMZ',
       })
-    : createHardwareNode('switch', 420, 140, {
+    : createHardwareNode('switch', 520, 120, {
         id: 'n-mid',
         hostname: 'core-sw-01',
         ip: '10.0.10.2',
@@ -165,7 +165,7 @@ function makeNetworkPerimeterNodes(withVpn = false): {
         vlan: 'VLAN 20',
         securityZone: 'Internal LAN',
       });
-  const app = createHardwareNode('web-server', 610, 80, {
+  const app = createHardwareNode('web-server', 760, 120, {
     id: 'n-app',
     hostname: 'internal-app-01',
     ip: '10.0.10.20',
@@ -173,7 +173,7 @@ function makeNetworkPerimeterNodes(withVpn = false): {
     vlan: 'VLAN 20',
     securityZone: 'Internal LAN',
   });
-  const idp = createHardwareNode('iam-idp', 610, 220, {
+  const idp = createHardwareNode('iam-idp', 520, 280, {
     id: 'n-idp',
     hostname: 'iam-idp-01',
     ip: '10.0.30.10',
@@ -181,7 +181,7 @@ function makeNetworkPerimeterNodes(withVpn = false): {
     vlan: 'VLAN 20',
     securityZone: 'Internal LAN',
   });
-  const siem = createHardwareNode('siem', 420, 290, {
+  const siem = createHardwareNode('siem', 280, 280, {
     id: 'n-siem',
     hostname: 'siem-soc-01',
     ip: '10.0.99.10',
@@ -205,14 +205,14 @@ function makeEndpointVaultNodes(): {
   nodes: NetworkNode[];
   links: NetworkLink[];
 } {
-  const att = createHardwareNode('attacker', 40, 140, {
+  const att = createHardwareNode('attacker', 40, 120, {
     id: 'n-att',
     hostname: 'c2-operator-01',
     ip: '203.0.113.77',
     cidr: '203.0.113.0/24',
     securityZone: 'External WAN',
   });
-  const fw = createHardwareNode('firewall', 230, 140, {
+  const fw = createHardwareNode('firewall', 280, 120, {
     id: 'n-fw',
     hostname: 'ngfw-01',
     ip: '10.0.1.1',
@@ -227,14 +227,14 @@ function makeEndpointVaultNodes(): {
       customAclRules: [],
     },
   });
-  const lb = createHardwareNode('load-balancer', 410, 140, {
+  const lb = createHardwareNode('load-balancer', 520, 120, {
     id: 'n-lb',
     hostname: 'api-gw-01',
     ip: '10.0.4.10',
     cidr: '10.0.4.0/24',
     securityZone: 'DMZ',
   });
-  const llm = createHardwareNode('llm-gateway', 590, 80, {
+  const llm = createHardwareNode('llm-gateway', 760, 120, {
     id: 'n-llm',
     hostname: 'llm-gw-01',
     ip: '10.0.10.60',
@@ -242,7 +242,7 @@ function makeEndpointVaultNodes(): {
     securityZone: 'DMZ',
     spiffeId: 'spiffe://cybersim.local/ns/prod/sa/llm-gateway',
   });
-  const db = createHardwareNode('database', 760, 140, {
+  const db = createHardwareNode('database', 1000, 120, {
     id: 'n-db',
     hostname: 'pg-vault-01',
     ip: '10.0.50.10',
@@ -251,7 +251,7 @@ function makeEndpointVaultNodes(): {
     securityZone: 'Restricted Vault',
     spiffeId: 'spiffe://cybersim.local/ns/prod/sa/database',
   });
-  const trap = createHardwareNode('honeypot', 590, 250, {
+  const trap = createHardwareNode('honeypot', 520, 280, {
     id: 'n-trap',
     hostname: 'canary-trap-01',
     ip: '10.0.10.250',

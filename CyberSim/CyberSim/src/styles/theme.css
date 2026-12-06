@@ -319,6 +319,15 @@
   );
 }
 
+.topology-node-card {
+  background-color: #0b1120;
+}
+[data-theme='enterprise-light'] .topology-node-card {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
 .hud-card-hover {
   transition: border-color 0.22s ease, box-shadow 0.22s ease, transform 0.22s ease;
 }

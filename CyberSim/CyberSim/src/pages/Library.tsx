@@ -27,6 +27,7 @@ import { decodeAssignmentBundle, AssignmentBundle } from '@/utils/assignmentBund
 import { apiClient, CustomScenarioRecord } from '@/services/apiClient';
 import { getCvssBadgeMeta } from '@/data/scenarioTemplates';
 import { AttackTopologyTheater } from '@/components/library/AttackTopologyTheater';
+import { getValidatedAttackIds } from '@/simulation/basValidation';
 
 type LibrarySimMode = 'inline' | 'sandbox';
 const SIM_MODE_STORAGE_KEY = 'cybersim.library.simMode';
@@ -48,6 +49,9 @@ export const Library: React.FC = () => {
   const [selectedOwasp, setSelectedOwasp] = useState<string>('all');
   const [showOnlyAssigned, setShowOnlyAssigned] = useState<boolean>(true);
   const [customScenarios, setCustomScenarios] = useState<CustomScenarioRecord[]>([]);
+  const [validatedAttackIds, setValidatedAttackIds] = useState<string[]>(() =>
+    getValidatedAttackIds()
+  );
   const [simMode, setSimMode] = useState<LibrarySimMode>(() => {
     try {
       const saved = localStorage.getItem(SIM_MODE_STORAGE_KEY);
@@ -70,6 +74,10 @@ export const Library: React.FC = () => {
   useEffect(() => {
     void apiClient.fetchCustomScenarios().then(setCustomScenarios);
   }, []);
+
+  useEffect(() => {
+    setValidatedAttackIds(getValidatedAttackIds());
+  }, [selectedAttack]);
 
   const { isCompleted } = useProgressStore();
   const reducedMotion = useUIStore((s) => s.reducedMotion);
@@ -601,6 +609,16 @@ export const Library: React.FC = () => {
                       >
                         {sc.difficulty}
                       </span>
+
+                      {validatedAttackIds.includes(sc.id) && (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/45 text-emerald-300"
+                          title="Control validation re-test passed"
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>Gap Closed</span>
+                        </span>
+                      )}
 
                       {sc.mode && (
                         <span

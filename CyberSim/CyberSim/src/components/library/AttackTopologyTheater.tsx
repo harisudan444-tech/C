@@ -17,12 +17,20 @@ import { getHardwareKnowledge } from '@/data/hardwareCatalog';
 import {
   createInitialTopology,
   NetworkNode,
-  NetworkPacket,
   NetworkSimulationState,
   spawnPacket,
   stepSimulation,
   updateNodeProperties,
 } from '@/simulation/networkEngine';
+import {
+  computeBasScoreboard,
+  downloadRemediationTicket,
+  hasBlockedTraffic,
+  hasDeliveredTraffic,
+  isAttackValidated,
+  markAttackValidated,
+  saveTheaterHandoff,
+} from '@/simulation/basValidation';
 import {
   DEFAULT_WASM_PACKET_SCRIPT,
   DEFAULT_XDP_CONFIG,
@@ -31,13 +39,17 @@ import {
 } from '@/simulation/wasmPacketHook';
 import { HardwareNodeSvg } from '@/components/sandbox/HardwareNodeSvg';
 import { QuickNodePropertyModal } from '@/components/sandbox/QuickNodePropertyModal';
+import { BasScoreboardStrip } from '@/components/sandbox/BasScoreboardStrip';
+import {
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  computePortLinkGeometry,
+  getPacketPositionOnPortPath,
+} from '@/components/sandbox/topologyGeometry';
 
 interface AttackTopologyTheaterProps {
   attackId: string;
 }
-
-const NODE_W = 148;
-const NODE_H = 74;
 
 function buildInitialTheaterState(attackId: string, defenseEnabled: boolean): NetworkSimulationState {
   const preset = getAttackTopologyPreset(attackId);
@@ -98,6 +110,8 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     null
   );
   const [quickEditNodeId, setQuickEditNodeId] = useState<string | null>(null);
+  const [baselineRunSeen, setBaselineRunSeen] = useState(false);
+  const [alreadyValidated, setAlreadyValidated] = useState(() => isAttackValidated(attackId));
   const theaterCanvasRef = useRef<HTMLDivElement | null>(null);
   const wasmVerdictsRef = useRef<Record<string, { action: 'ALLOW' | 'DROP' | 'ALERT'; reason: string }>>({});
 
@@ -117,10 +131,25 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
     setFullPlayQueue([]);
     setIsAnimating(false);
     setCompletedSteps([false, false, false]);
+    setBaselineRunSeen(false);
+    setAlreadyValidated(isAttackValidated(attackId));
     setInspectedNodeId(preset.defense.targetNodeId);
     wasmVerdictsRef.current = {};
     setSimState(buildInitialTheaterState(attackId, false));
   }, [attackId, preset.defense.targetNodeId]);
+
+  // Track BAS baseline & gap-closed validation lifecycle
+  useEffect(() => {
+    const hasDelivered = hasDeliveredTraffic(simState);
+    const hasBlocked = hasBlockedTraffic(simState);
+    if (!defenseEnabled && hasDelivered && !baselineRunSeen) {
+      setBaselineRunSeen(true);
+    }
+    if (defenseEnabled && hasBlocked && !alreadyValidated) {
+      markAttackValidated(attackId);
+      setAlreadyValidated(true);
+    }
+  }, [simState, defenseEnabled, baselineRunSeen, alreadyValidated, attackId]);
 
   // Auto-check interactive learning steps based on simulation activity
   useEffect(() => {
@@ -239,28 +268,10 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
 
   const activeStage = preset.killChain[activeStageIndex];
   const lastPacket = simState.packetHistory[0] || null;
-
-  const nodeCenter = (n: NetworkNode) => ({
-    x: n.x + NODE_W / 2,
-    y: n.y + NODE_H / 2,
-  });
-
-  const getPacketPos = (pkt: NetworkPacket) => {
-    if (pkt.pathNodeIds.length < 2) return null;
-    const totalSegs = pkt.pathNodeIds.length - 1;
-    const scaled = (pkt.progress / 100) * totalSegs;
-    const idx = Math.min(totalSegs - 1, Math.floor(scaled));
-    const localT = scaled - idx;
-    const a = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx]);
-    const b = simState.nodes.find((n) => n.id === pkt.pathNodeIds[idx + 1]);
-    if (!a || !b) return null;
-    const ca = nodeCenter(a);
-    const cb = nodeCenter(b);
-    return {
-      x: ca.x + (cb.x - ca.x) * localT,
-      y: ca.y + (cb.y - ca.y) * localT,
-    };
-  };
+  const scoreboard = useMemo(
+    () => computeBasScoreboard(simState, defenseEnabled, baselineRunSeen, alreadyValidated),
+    [simState, defenseEnabled, baselineRunSeen, alreadyValidated]
+  );
 
   return (
     <div className="rounded-2xl bg-cyber-panel border border-cyber-border p-4 space-y-3 shadow-lg">
@@ -321,14 +332,33 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
           </button>
           <button
             type="button"
-            onClick={() => navigate(`/sandbox?mode=attack-range&attackId=${encodeURIComponent(attackId)}`)}
+            onClick={() => {
+              saveTheaterHandoff({
+                attackId,
+                nodes: simState.nodes,
+                defenseEnabled,
+                completedSteps,
+                baselineRunSeen,
+                savedAt: new Date().toISOString(),
+              });
+              navigate(`/sandbox?mode=attack-range&attackId=${encodeURIComponent(attackId)}`);
+            }}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-info hover:bg-info/90 text-white text-xs font-bold"
           >
-            <span>Open in Full Cyber Range Workbench</span>
+            <span>Open in Full Cyber Range -&gt;</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
+
+      {/* Enterprise BAS Control Validation Scoreboard + 1-Click Ticket Export */}
+      <BasScoreboardStrip
+        scoreboard={scoreboard}
+        onExportTicket={() =>
+          downloadRemediationTicket(preset, simState, defenseEnabled, scoreboard)
+        }
+        compact
+      />
 
       {/* Collapsible How to Run & Learn This Attack Guide */}
       {guideOpen && (
@@ -477,44 +507,80 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
         onContextMenu={(e) => e.preventDefault()}
         className="relative w-full overflow-x-auto rounded-xl bg-cyber-canvas border border-cyber-border"
       >
-        <div className="relative min-w-[920px] h-[370px]">
-          <svg className="absolute inset-0 w-full h-full pointer-events-none">
+        <div className="relative w-[1220px] min-w-[1220px] min-h-[400px] h-[400px]">
+          <svg
+            viewBox="0 0 1220 400"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          >
+            {/* Layer 1: Zone Background Boxes */}
+            <g opacity="0.9">
+              <rect x="16" y="36" width="468" height="204" rx="14" fill="#ef4444" fillOpacity="0.06" stroke="#ef4444" strokeOpacity="0.28" strokeDasharray="6 4" />
+              <text x="28" y="54" fill="#fca5a5" fontSize="9.5" fontFamily="monospace" fontWeight="bold">WAN (UNTRUSTED)</text>
+
+              <rect x="498" y="36" width="468" height="204" rx="14" fill="#06b6d4" fillOpacity="0.06" stroke="#06b6d4" strokeOpacity="0.28" strokeDasharray="6 4" />
+              <text x="510" y="54" fill="#67e8f9" fontSize="9.5" fontFamily="monospace" fontWeight="bold">DMZ PERIMETER</text>
+
+              <rect x="256" y="252" width="468" height="132" rx="14" fill="#6366f1" fillOpacity="0.07" stroke="#818cf8" strokeOpacity="0.3" strokeDasharray="6 4" />
+              <text x="268" y="270" fill="#a5b4fc" fontSize="9.5" fontFamily="monospace" fontWeight="bold">INTERNAL LAN &amp; TELEMETRY</text>
+
+              <rect x="980" y="36" width="224" height="204" rx="14" fill="#a855f7" fillOpacity="0.08" stroke="#c084fc" strokeOpacity="0.32" strokeDasharray="6 4" />
+              <text x="992" y="54" fill="#e9d5ff" fontSize="9.5" fontFamily="monospace" fontWeight="bold">CROWN JEWEL VAULT</text>
+            </g>
+
+            {/* Layer 2: Card-Edge Port Connections & Gap-Centered Interface Pills */}
             {simState.links.map((link) => {
               const a = simState.nodes.find((n) => n.id === link.srcNodeId);
               const b = simState.nodes.find((n) => n.id === link.dstNodeId);
               if (!a || !b) return null;
-              const ca = nodeCenter(a);
-              const cb = nodeCenter(b);
-              const mx = (ca.x + cb.x) / 2;
-              const my = (ca.y + cb.y) / 2;
-              const d = `M ${ca.x} ${ca.y} C ${mx} ${ca.y}, ${mx} ${cb.y}, ${cb.x} ${cb.y}`;
+              const geom = computePortLinkGeometry(a, b);
+              const strokeColor = link.medium === 'encrypted-vpn' ? '#a855f7' : '#38bdf8';
               return (
                 <g key={link.id}>
                   <path
-                    d={d}
+                    d={geom.pathD}
                     fill="none"
-                    stroke={link.medium === 'encrypted-vpn' ? '#a855f7' : '#38bdf8'}
+                    stroke={strokeColor}
                     strokeWidth="2.5"
                     strokeDasharray={link.medium === 'encrypted-vpn' ? '6 4' : undefined}
-                    strokeOpacity="0.7"
+                    strokeOpacity="0.82"
                   />
-                  <rect x={mx - 28} y={my - 8} width="56" height="16" rx="4" fill="#0f172a" stroke="#334155" />
-                  <text x={mx} y={my + 3} textAnchor="middle" fill="#cbd5e1" fontSize="8" fontFamily="monospace">
+                  <circle cx={geom.sx} cy={geom.sy} r="3.5" fill={strokeColor} stroke="#0f172a" strokeWidth="1.2" />
+                  <circle cx={geom.ex} cy={geom.ey} r="3.5" fill={strokeColor} stroke="#0f172a" strokeWidth="1.2" />
+                  <rect
+                    x={geom.labelX - 27}
+                    y={geom.labelY - 8}
+                    width="54"
+                    height="16"
+                    rx="4"
+                    fill="#0f172a"
+                    fillOpacity="0.98"
+                    stroke="#334155"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x={geom.labelX}
+                    y={geom.labelY + 3}
+                    textAnchor="middle"
+                    fill="#cbd5e1"
+                    fontSize="7.5"
+                    fontFamily="monospace"
+                  >
                     {link.srcPort}↔{link.dstPort}
                   </text>
                 </g>
               );
             })}
 
+            {/* Animated Packet Dots along Perimeter-to-Perimeter Port Paths */}
             {simState.packets.map((pkt) => {
-              const pos = getPacketPos(pkt);
+              const pos = getPacketPositionOnPortPath(simState.nodes, pkt);
               if (!pos) return null;
               const color = pkt.protocol === 'HTTPS' ? '#22c55e' : '#f43f5e';
               return (
                 <g key={pkt.id} transform={`translate(${pos.x}, ${pos.y})`}>
                   <circle r="10" fill={color} fillOpacity="0.25" />
                   <circle r="5" fill={color} stroke="#ffffff" strokeWidth="1.5" />
-                  <rect x="-24" y="-22" width="48" height="13" rx="3" fill="#0f172a" stroke={color} />
+                  <rect x="-24" y="-22" width="48" height="13" rx="3" fill="#0f172a" fillOpacity="0.98" stroke={color} />
                   <text x="0" y="-12.5" textAnchor="middle" fill="#f8fafc" fontSize="7.5" fontFamily="monospace" fontWeight="bold">
                     {pkt.protocol}
                   </text>
@@ -548,15 +614,15 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
                   setInspectedNodeId(node.id);
                   setContextMenu({ x: clampedX, y: clampedY, nodeId: node.id });
                 }}
-                style={{ left: node.x, top: node.y, width: NODE_W, height: NODE_H }}
-                className={`absolute rounded-xl p-2 bg-cyber-card/95 border-2 flex items-center gap-2 transition-all cursor-pointer ${
+                style={{ left: node.x, top: node.y, width: CARD_WIDTH, height: CARD_HEIGHT }}
+                className={`topology-node-card absolute rounded-xl px-2.5 py-2 border-2 flex items-center gap-2 transition-all cursor-pointer shadow-md ${
                   node.compromised
                     ? 'border-rose-500 ring-4 ring-rose-500/30'
                     : wasBlockedHere
                       ? 'border-emerald-400 ring-4 ring-emerald-500/30'
                       : isDefended
                         ? 'border-emerald-400'
-                        : 'border-cyber-border'
+                        : 'border-cyber-border hover:border-info/60'
                 }`}
               >
                 <HardwareNodeSvg
@@ -566,14 +632,14 @@ export const AttackTopologyTheater: React.FC<AttackTopologyTheaterProps> = ({ at
                   mtlsEnabled={node.mtlsEnabled}
                 />
                 <div className="min-w-0 flex-1">
-                  <div className="text-[10.5px] font-bold text-white truncate">{node.hostname}</div>
-                  <div className="text-[9px] font-mono text-info truncate">{node.ip}</div>
+                  <div className="text-[11px] font-bold text-white truncate">{node.hostname}</div>
+                  <div className="text-[9.5px] font-mono text-info truncate">{node.ip}</div>
                   <div className="text-[8.5px] font-mono text-slate-400 truncate">
                     {node.securityZone}
                   </div>
                 </div>
                 {isDefended && (
-                  <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-mono font-bold whitespace-nowrap">
+                  <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-mono font-bold whitespace-nowrap">
                     {preset.defense.d3fendId} ACTIVE
                   </span>
                 )}

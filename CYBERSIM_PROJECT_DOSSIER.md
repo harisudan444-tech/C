@@ -403,3 +403,26 @@ Executed via Vitest (`v2.1.9` with `jsdom`): **11 test files, 326 tests — 326 
    - *D. 14-Template Instructor Studio (CVSS v3.1, Forensics, Multi-Stage Checkpoints, Remediation Checks)*
 6. **VI. Implementation & Empirical Verification:** Summary of the 20 backend tests (`node:test`), 348 frontend/Wasm/network-range tests (`vitest`), `tsc -b && vite build` bundle metrics (`2,758` modules), and Docker Compose deployment.
 7. **VII. Conclusion & Future Work:** Summary of pedagogical impact and future directions (e.g., classroom user studies, LTI LMS integration, expanded WebAssembly binary analysis labs).
+
+---
+
+## 8. Attack-Path Digital Twin, Port-Anchored Topology & Enterprise BAS Workflow
+
+### 8.1 Attack-Path Digital Twin Library (`attackTopologies.ts` & `hardwareCatalog.ts`)
+- Every attack module in `src/data/attacks.ts` maps deterministically to a multi-zone enterprise topology preset (`ATTACK_TOPOLOGY_PRESETS` in `src/data/attackTopologies.ts`) spanning **External WAN**, **DMZ Perimeter**, **Internal LAN & Telemetry**, and **Restricted Crown-Jewel Vault**.
+- Each blueprint defines a 3-stage interactive kill-chain walkthrough (`Stage 1: Recon`, `Stage 2: Initial Exploit`, `Stage 3: Impact / Exfiltration`), a MITRE D3FEND countermeasure (`wasm` DPI, `xdp` eBPF fast-path, or `mtls` SPIFFE identity), and a structured `learningGuide` (`objective`, `howToRunSteps`, `whatToObserve`, `remediationTakeaway`).
+- A centralized equipment knowledge base (`src/data/hardwareCatalog.ts`) provides plain-English OSI layer, packet-processing behavior, security zone purpose, and key port/protocol metadata for every appliance node.
+
+### 8.2 Clean Architectural Port-Anchored Topology Engine (`topologyGeometry.ts`)
+- **Two-Tier Enterprise Backbone Grid:** Sequential primary kill-chain nodes align horizontally on Row 1 (`y = 120`, `240px` uniform spacing), while auxiliary telemetry, deception, and lateral targets (`siem-soc-01`, `iam-idp-01`, `canary-trap-01`) sit on Row 2 (`y = 280`) directly beneath their parent appliance.
+- **Card-Edge Port Anchoring & Orthogonal Routing:** `computePortLinkGeometry` anchors horizontal links from right-edge port to left-edge port (`176×84` cards) and routes downward side-branches from bottom-edge ports using rounded-corner orthogonal elbow paths (`Q` corner radius `12px`) with port connector dots and gap-centered interface pills (`srcPort↔dstPort`).
+- **Opaque Node Cards:** `.topology-node-card` (`#0b1120` in dark themes, `#ffffff` in `enterprise-light`) guarantees zero line-to-text bleed behind hostnames and IPv4 addresses.
+
+### 8.3 Dedicated Attack Range Theater (`AttackRangePanel.tsx`)
+- Launching any attack in Full Range mode opens `AttackRangePanel.tsx`, featuring a zoomable/pannable topology canvas, resizable collapsible **Mission & Telemetry Inspector**, **Right-Click Context Menu** + **Quick Node Property Modal** (live IP/CIDR, VLAN, ports, Wasm/XDP/mTLS toggles), and **Golden Image Snapshot & Instant Revert** (`Save Lab Snapshot` / `Revert to Golden Baseline`).
+
+### 8.4 Enterprise BAS Control Validation & Remediation Workflow (`basValidation.ts`)
+- **Stateful Dual-Mode Handoff:** Clicking **Open in Full Cyber Range ->** in `AttackTopologyTheater.tsx` serializes modified node topologies, defense toggles, and progress into `sessionStorage` (`cybersim.handoff.<attackId>`) and hydrates `AttackRangePanel.tsx` with a `"Loaded with your inline theater changes"` badge and `"Reset to Clean Baseline"` action.
+- **BAS Control Validation Matrix (`BasScoreboardStrip.tsx`):** Tracks **Prevention** (`BLOCKED` / `BYPASSED` / `PENDING`), **Detection** (`ALERTED` / `SILENT`), and **Validation Lifecycle** (`Baseline Run (Vulnerable)` → `Mitigation Applied` → `Re-Test Verified (Gap Closed)`), persisting mastered attacks in `localStorage` (`cybersim.validatedAttacks`) to render **`Gap Closed`** badges on `Library.tsx` cards.
+- **1-Click Export Gap-to-Ticket:** **Export Remediation Ticket** generates and downloads a structured Markdown ticket (`remediation-<attackId>.md`) containing the scenario summary, traversed hops, MITRE ATT&CK + D3FEND IDs, before/after BAS validation status, and exact Wasm DPI / eBPF XDP / SPIFFE mTLS configuration snippet.
+
